@@ -3854,7 +3854,7 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 [[package]]
 name = "nibiru-platform"
 version = "0.1.0"
-source = "git+https://github.com/linuxhell/nibiru-xtreme?rev=5c17971756985d9c37ac64dd5c34702dd4bdd5f7#5c17971756985d9c37ac64dd5c34702dd4bdd5f7"
+source = "git+https://github.com/linuxhell/nibiru-xtreme?rev=c5e5cde6367099444d538960590601a3e8ee567f#c5e5cde6367099444d538960590601a3e8ee567f"
 dependencies = [
  "windows-sys 0.61.2",
 ]
@@ -3862,7 +3862,7 @@ dependencies = [
 [[package]]
 name = "nibiru-xtreme"
 version = "0.3.1"
-source = "git+https://github.com/linuxhell/nibiru-xtreme?rev=5c17971756985d9c37ac64dd5c34702dd4bdd5f7#5c17971756985d9c37ac64dd5c34702dd4bdd5f7"
+source = "git+https://github.com/linuxhell/nibiru-xtreme?rev=c5e5cde6367099444d538960590601a3e8ee567f#c5e5cde6367099444d538960590601a3e8ee567f"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
