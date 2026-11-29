@@ -22,6 +22,44 @@ pub fn paths(destination: &Path) -> Vec<PathBuf> {
     .collect()
 }
 
+fn same_destination(a: &Path, b: &Path) -> bool {
+    fn resolved(path: &Path) -> PathBuf {
+        fs::canonicalize(path).unwrap_or_else(|_| {
+            path.parent()
+                .and_then(|parent| fs::canonicalize(parent).ok())
+                .zip(path.file_name())
+                .map_or_else(|| path.to_path_buf(), |(parent, name)| parent.join(name))
+        })
+    }
+    let a = resolved(a);
+    let b = resolved(b);
+    #[cfg(windows)]
+    {
+        a.to_string_lossy().replace('\\', "/").to_lowercase()
+            == b.to_string_lossy().replace('\\', "/").to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
+}
+
+/// Forgetting a task may discard its private resume state, but never state still
+/// referenced by another queue entry. Completed payload files are never touched.
+pub fn cleanup_if_unreferenced(destination: &Path, retained: &[PathBuf]) -> io::Result<bool> {
+    if retained
+        .iter()
+        .any(|path| same_destination(destination, path))
+    {
+        return Ok(false);
+    }
+    cleanup(destination)?;
+    if paths(destination).iter().any(|path| path.exists()) {
+        return Err(io::Error::other("Xtreme auxiliary cleanup is incomplete"));
+    }
+    Ok(true)
+}
+
 fn remove_file(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -122,6 +160,44 @@ mod tests {
         assert_eq!(fs::read(&dest).unwrap(), b"completed iso");
         assert!(neighbor.exists());
         cleanup(&dest).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn list_only_removal_cleans_old_partials_and_preserves_completed_installer() {
+        let root = root();
+        let destination = root.join("NordInstaller.exe");
+        fs::write(&destination, b"completed installer").unwrap();
+        for path in paths(&destination) {
+            fs::write(path, b"old resume state").unwrap();
+        }
+        assert!(cleanup_if_unreferenced(&destination, &[]).unwrap());
+        assert_eq!(fs::read(&destination).unwrap(), b"completed installer");
+        assert!(paths(&destination).iter().all(|path| !path.exists()));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn list_only_removal_preserves_resume_state_used_by_a_retained_task() {
+        let root = root();
+        let destination = root.join("shared.exe");
+        let part = paths(&destination)[2].clone();
+        fs::write(&part, b"another task's verified blocks").unwrap();
+        let alias = root.join(".").join("shared.exe");
+        assert!(!cleanup_if_unreferenced(&destination, &[alias]).unwrap());
+        assert_eq!(fs::read(part).unwrap(), b"another task's verified blocks");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn retained_windows_destination_is_matched_without_case_sensitivity() {
+        let root = root();
+        let destination = root.join("Installer.EXE");
+        let part = paths(&destination)[2].clone();
+        fs::write(&part, b"keep").unwrap();
+        assert!(!cleanup_if_unreferenced(&destination, &[root.join("installer.exe")]).unwrap());
+        assert!(part.exists());
         fs::remove_dir_all(root).unwrap();
     }
 

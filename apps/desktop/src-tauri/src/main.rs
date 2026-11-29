@@ -15430,7 +15430,7 @@ async fn remove_downloads(
     if cancelled_active {
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     }
-    let (removed, retained_torrent_metadata_paths) = {
+    let (removed, retained_torrent_metadata_paths, retained_destinations) = {
         let queue = state.queue.lock().map_err(|error| error.to_string())?;
         let removed = queue
             .iter()
@@ -15442,7 +15442,16 @@ async fn remove_downloads(
             .filter(|task| !ids.contains(&task.id))
             .filter_map(|task| task.torrent_metadata_path.clone())
             .collect::<HashSet<_>>();
-        (removed, retained_torrent_metadata_paths)
+        let retained_destinations = queue
+            .iter()
+            .filter(|task| !ids.contains(&task.id))
+            .map(|task| task.destination.clone())
+            .collect::<Vec<_>>();
+        (
+            removed,
+            retained_torrent_metadata_paths,
+            retained_destinations,
+        )
     };
 
     let xtreme_targets = {
@@ -15490,6 +15499,26 @@ async fn remove_downloads(
                     &format!("error={error}"),
                 );
             }
+        }
+    }
+    if !delete_files {
+        // "Only from the list" preserves payloads, not orphaned engine sidecars.
+        // Cleanup waits for the destination lock, including the final resume-state
+        // write after cancellation, and leaves shared retained destinations alone.
+        for task in &removed {
+            let destination = task.destination.clone();
+            let retained = retained_destinations.clone();
+            let cleaned = tokio::task::spawn_blocking(move || {
+                nibiru_artifacts::cleanup_if_unreferenced(&destination, &retained)
+            })
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?;
+            state.diagnostics.record(
+                "task.removal_auxiliary_cleanup", "INFO", Some(&removal_trace),
+                Some(&task.id.to_string()),
+                serde_json::json!({"cleaned":cleaned,"payloadPreserved":true,"sharedDestination":!cleaned}),
+            );
         }
     }
     if delete_files {
