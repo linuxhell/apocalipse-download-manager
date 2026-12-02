@@ -2,7 +2,7 @@
 
 ## Português brasileiro
 
-- Integra o Nibiru Xtreme 0.3.2, fixado à revisão exata `8ff0c55fd1e8ff086f395646647d09be03719952` durante a validação desta versão.
+- Integra o Nibiru Xtreme 0.3.2, fixado à revisão exata `120abaab96c6bebb6e0a96b1c190814ba3010e6b` durante a validação desta versão.
 - Metalink v4/v3 preserva hashes completos e por blocos, tamanho e espelhos ordenados na fila persistente; a transferência usa o motor nativo, verifica o conteúdo e evita sobrescrever arquivos existentes.
 - ED2K usa a recuperação AICH e a descoberta Source Exchange do motor, com registro de recuperação no diagnóstico. O teste independente do motor usa aMule real.
 - A remoção de tarefas Metalink usa a limpeza validada do staging do motor e preserva arquivos concluídos, dados de outras tarefas e arquivos desconhecidos.
