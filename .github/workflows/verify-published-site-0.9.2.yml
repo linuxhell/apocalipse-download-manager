@@ -1,0 +1,135 @@
+name: Verify published ADM 0.9.2 site
+on:
+  push:
+    branches: ["release/verify-site-0.9.2-20261202"]
+    paths: [".github/workflows/verify-published-site-0.9.2.yml"]
+permissions: {}
+jobs:
+  verify:
+    name: Public downloads and website
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Check release catalog, localized buttons, assets and checksums
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import html
+          import json
+          import time
+          import urllib.error
+          import urllib.request
+          from html.parser import HTMLParser
+          
+          BASE = "https://apocalipse-download-manager.espa-o-de-tr-9167.chatgpt.site"
+          REPO = "linuxhell/apocalipse-download-manager"
+          HEADERS = {"User-Agent": "ADM-Release-Verification/0.9.2", "Accept": "*/*"}
+          
+          def request(url, method="GET"):
+              last = None
+              for attempt in range(3):
+                  try:
+                      req = urllib.request.Request(url, headers=HEADERS, method=method)
+                      return urllib.request.urlopen(req, timeout=45)
+                  except (urllib.error.URLError, TimeoutError) as error:
+                      last = error
+                      if attempt < 2:
+                          time.sleep(3)
+              raise last
+          
+          def get_json(url):
+              with request(url) as response:
+                  assert response.status == 200, (url, response.status)
+                  return json.load(response)
+          
+          def find_release_state(value):
+              if isinstance(value, dict):
+                  if "adm" in value and "downloads" in value:
+                      return value
+                  for child in value.values():
+                      result = find_release_state(child)
+                      if result is not None:
+                          return result
+              if isinstance(value, list):
+                  for child in value:
+                      result = find_release_state(child)
+                      if result is not None:
+                          return result
+              return None
+          
+          state = None
+          for attempt in range(12):
+              payload = get_json(BASE + "/api/releases")
+              state = find_release_state(payload)
+              if state and state.get("adm") == "0.9.2" and state.get("bundledEngine") == "0.3.2":
+                  break
+              if attempt == 0:
+                  print("Refreshing public release catalog:", json.dumps(payload, ensure_ascii=False), flush=True)
+              time.sleep(5)
+          assert state is not None, payload
+          assert state["adm"] == "0.9.2", state
+          assert state["nibiru"] == "0.3.2", state
+          assert state["bundledEngine"] == "0.3.2", state
+          assert state["extension"] == "0.3.217", state
+          print("PUBLIC RELEASE CATALOG", json.dumps(state, sort_keys=True), flush=True)
+          
+          release = get_json("https://api.github.com/repos/" + REPO + "/releases/tags/v0.9.2")
+          assert not release["draft"] and not release["prerelease"]
+          assets = {asset["name"]: asset for asset in release["assets"]}
+          expected_urls = {
+              asset["browser_download_url"]
+              for asset in release["assets"]
+              if asset["name"].startswith("apocalipse-")
+          }
+          catalog_urls = set(state["downloads"].values()) | set(state["extensionDownloads"].values())
+          assert catalog_urls == expected_urls, (catalog_urls, expected_urls)
+          
+          class Links(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.hrefs = set()
+              def handle_starttag(self, tag, attrs):
+                  for key, value in attrs:
+                      if key == "href" and value:
+                          self.hrefs.add(html.unescape(value))
+          
+          site_download_links = set()
+          for locale in ("pt-br", "en", "zh-cn"):
+              with request(BASE + "/" + locale + "/") as response:
+                  assert response.status == 200
+                  assert "text/html" in response.headers.get("Content-Type", "")
+                  page = response.read().decode("utf-8")
+              assert "0.9.2" in page, locale
+              assert "0.3.2" in page, locale
+              assert "/releases/download/v0.9.1/" not in page, locale
+              parser = Links()
+              parser.feed(page)
+              links = {url for url in parser.hrefs if "github.com/linuxhell/" in url and "/releases/" in url}
+              site_download_links.update(links)
+              print("LOCALE", locale, "HTTP 200", "release links", json.dumps(sorted(links)), flush=True)
+              for url in expected_urls:
+                  assert url in parser.hrefs, (locale, "Missing download button", url)
+              assert any("SHA256SUMS.txt" in url for url in parser.hrefs), (locale, "Missing checksum link")
+          
+          for name, asset in sorted(assets.items()):
+              url = asset["browser_download_url"]
+              with request(url, method="HEAD") as response:
+                  assert response.status == 200, (name, response.status)
+                  print("ASSET", name, "HTTP", response.status, "bytes", response.headers.get("Content-Length"), flush=True)
+          
+          checksums_asset = assets["SHA256SUMS.txt"]
+          with request(checksums_asset["browser_download_url"]) as response:
+              checksum_bytes = response.read()
+          actual_digest = "sha256:" + hashlib.sha256(checksum_bytes).hexdigest()
+          assert actual_digest == checksums_asset["digest"], (actual_digest, checksums_asset["digest"])
+          manifest = {}
+          for line in checksum_bytes.decode("utf-8").splitlines():
+              digest, name = line.split("  ", 1)
+              assert assets[name]["digest"] == "sha256:" + digest, name
+              manifest[name] = digest
+          assert set(manifest) == {name for name in assets if name.startswith("apocalipse-")}
+          assert manifest["apocalipse-firefox-0.3.217.xpi"] == "69b275514cef74bbefee3f581b941e259e529571baf3490c2a9b0a1e21372825"
+          print("SHA256SUMS verified against all seven published package digests", flush=True)
+          print("PASS: public catalog, all three languages, seven download buttons, eight reachable release assets, and SHA-256 manifest", flush=True)
+          PY
