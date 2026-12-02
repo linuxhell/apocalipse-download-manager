@@ -474,18 +474,13 @@ async fn attempt_once(
         .await
         .map_err(|e| Failure::Fatal(e.to_string()))?;
     // A Low-ID source is reached through a server that gave us a High ID, through Kad, or both.
-    let listener = state
-        .incoming
-        .lock()
-        .await
-        .as_ref()
-        .map(|listener| {
-            (
-                listener.callbacks(),
-                listener.status().tcp_port,
-                listener.source_exchange(),
-            )
-        });
+    let listener = state.incoming.lock().await.as_ref().map(|listener| {
+        (
+            listener.callbacks(),
+            listener.status().tcp_port,
+            listener.source_exchange(),
+        )
+    });
     let source_exchange = listener.as_ref().map(|(_, _, exchange)| exchange.clone());
     let callbacks = listener.and_then(|(registry, port, _)| {
         let by_server = server
