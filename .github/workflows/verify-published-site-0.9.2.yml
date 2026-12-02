@@ -63,6 +63,8 @@ jobs:
           
           with request(BASE + "/pt-br/") as response:
               public_page = response.read().decode("utf-8")
+          for match in list(re.finditer(r"/api/releases", public_page))[:8]:
+              print("INLINE RELEASE CALL", public_page[max(0, match.start()-300):match.end()+450], flush=True)
           for source in re.findall(r'<script[^>]+src=["\x27]([^"\x27]+)', public_page):
               source_url = urljoin(BASE, html.unescape(source))
               if urlparse(source_url).netloc != urlparse(BASE).netloc:
@@ -71,7 +73,7 @@ jobs:
                   source_text = response.read().decode("utf-8")
               for match in list(re.finditer(r"/api/releases", source_text))[:8]:
                   print("PUBLIC CLIENT RELEASE CALL", source_url, source_text[max(0, match.start()-250):match.end()+350], flush=True)
-          for method in ("OPTIONS", "POST"):
+          for method in ():
               try:
                   req = urllib.request.Request(BASE + "/api/releases", headers={**HEADERS, "Origin": BASE}, method=method)
                   with urllib.request.urlopen(req, timeout=45) as response:
@@ -80,8 +82,8 @@ jobs:
                   print("CATALOG METHOD", method, error.code, "Allow", error.headers.get("Allow"), error.read(1000).decode("utf-8", errors="replace"), flush=True)
           
           state = None
-          for attempt in range(12):
-              payload = get_json(BASE + "/api/releases")
+          for attempt in range(48):
+              payload = get_json(BASE + "/api/releases?verify=" + str(int(time.time())))
               state = find_release_state(payload)
               if state and state.get("adm") == "0.9.2" and state.get("bundledEngine") == "0.3.2":
                   break
