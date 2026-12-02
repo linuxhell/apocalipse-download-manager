@@ -239,7 +239,11 @@ mod tests {
         let destination = root.join("sample.bin");
         let stage = nibiru_xtreme::engine::metalink_staging_directory(&destination);
         fs::create_dir(&stage).unwrap();
-        fs::write(stage.join("owner.json"), br#"{"engine":"nibiru-metalink-v1"}"#).unwrap();
+        fs::write(
+            stage.join("owner.json"),
+            br#"{"engine":"nibiru-metalink-v1"}"#,
+        )
+        .unwrap();
         let partial = stage.join(format!("mirror-{}.nibiru-http.part", "a".repeat(64)));
         fs::write(&partial, b"partial").unwrap();
         let neighbor = stage.join("unrelated.txt");

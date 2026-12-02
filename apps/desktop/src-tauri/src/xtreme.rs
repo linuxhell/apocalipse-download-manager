@@ -999,9 +999,15 @@ mod native_metalink_rpc_tests {
         let descriptor = file.uri().unwrap();
         let destination = root.path().join("sample (1).bin");
         let mut context = RequestContext::default();
-        context.headers.insert("Authorization".into(), "Bearer private".into());
-        context.headers.insert("Cookie".into(), "sid=private".into());
-        context.headers.insert("Referer".into(), "https://private.example/".into());
+        context
+            .headers
+            .insert("Authorization".into(), "Bearer private".into());
+        context
+            .headers
+            .insert("Cookie".into(), "sid=private".into());
+        context
+            .headers
+            .insert("Referer".into(), "https://private.example/".into());
         let result = tokio::time::timeout(Duration::from_secs(45), async {
             endpoint.wait_ready().await.unwrap();
             let gid = endpoint
@@ -1026,8 +1032,12 @@ mod native_metalink_rpc_tests {
         assert!(!root.path().join("sample.bin").exists());
         assert!(!nibiru_xtreme::engine::metalink_staging_directory(&destination).exists());
         let requests = seen.lock().unwrap();
-        assert!(requests.iter().any(|request| request.starts_with("GET /bad ")));
-        assert!(requests.iter().any(|request| request.starts_with("GET /good ")));
+        assert!(requests
+            .iter()
+            .any(|request| request.starts_with("GET /bad ")));
+        assert!(requests
+            .iter()
+            .any(|request| request.starts_with("GET /good ")));
         for request in requests.iter() {
             let request = request.to_ascii_lowercase();
             assert!(!request.contains("authorization:"));
