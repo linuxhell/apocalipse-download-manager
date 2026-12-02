@@ -1,0 +1,30 @@
+name: Rust formatting preflight
+
+# A temporary preflight branch runs only formatting, not the expensive matrix.
+# The same reusable check is mandatory before each normal CI build.
+on:
+  push:
+    branches: ["preflight/**"]
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: 1.97.0
+          components: rustfmt
+      - name: Verify workspace formatting
+        run: cargo fmt --all -- --check
+      - name: Verify transport lab formatting
+        if: success() || failure()
+        run: cargo fmt --manifest-path experiments/transport-lab/Cargo.toml -- --check
