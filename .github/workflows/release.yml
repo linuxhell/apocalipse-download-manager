@@ -28,7 +28,8 @@ jobs:
     name: Publish clean release
     needs: validate
     # Never publish from a feature branch started by workflow_dispatch.
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    # Hold publication until the native engine and ADM interoperability gates pass.
+    if: false
     runs-on: ubuntu-latest
     permissions:
       contents: write

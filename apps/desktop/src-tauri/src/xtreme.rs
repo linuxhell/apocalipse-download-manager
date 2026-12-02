@@ -336,6 +336,48 @@ impl Endpoint {
             .ok_or_else(|| "xtreme_gid_missing".to_owned())
     }
 
+    /// Preserve the full Metalink descriptor instead of degrading it into an HTTP URL.
+    pub async fn add_metalink_file(
+        &self,
+        descriptor: &str,
+        destination: &Path,
+        connections: usize,
+        context: &RequestContext,
+        download_limit: u64,
+    ) -> Result<String, String> {
+        let file = nibiru_xtreme::metalink::File::from_uri(descriptor)
+            .map_err(|_| "metalink_invalid".to_owned())?
+            .ok_or_else(|| "metalink_invalid".to_owned())?;
+        if file.contains_private_url_state() {
+            return Err("metalink_private_mirror_not_persisted".to_owned());
+        }
+        let version = self.call("nibiru.getVersion", vec![]).await?;
+        if !version
+            .get("enabledFeatures")
+            .and_then(Value::as_array)
+            .is_some_and(|features| features.iter().any(|feature| feature == "Metalink"))
+        {
+            return Err("xtreme_metalink_not_supported".to_owned());
+        }
+        let mut safe_context = context.clone();
+        // Never copy origin authentication, cookies, or Referer onto independent mirrors.
+        safe_context.headers.retain(|name, _| {
+            matches!(
+                name.to_ascii_lowercase().as_str(),
+                "accept" | "accept-language" | "accept-encoding" | "user-agent"
+            )
+        });
+        self.add_download(
+            descriptor,
+            destination,
+            connections,
+            &safe_context,
+            true,
+            download_limit,
+        )
+        .await
+    }
+
     pub async fn status(&self, gid: &str) -> Result<RuntimeStatus, String> {
         let keys = json!([
             "status",

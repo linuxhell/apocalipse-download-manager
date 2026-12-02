@@ -18,7 +18,7 @@ mod transfer_speed;
 mod xtreme;
 
 use apocalipse_core::{
-    chunk_directory, classify_url, cleanup_chunk_artifacts, contextual_media_page, parse_metalink,
+    chunk_directory, classify_url, cleanup_chunk_artifacts, contextual_media_page,
     partial_path, plan_download, BandwidthLimiter, Capabilities, DownloadEngine, DownloadEvent,
     DownloadId, DownloadKind, DownloadRequest, DownloadState, DownloadTask,
 };
@@ -6938,6 +6938,7 @@ async fn run_xtreme_download(
             let add_uri_started_at = Instant::now();
             let mut context = context.clone();
             if is_http
+                && task.metalink_descriptor.is_none()
                 && !context.proxy_required
                 && context.proxy_url.is_none()
                 && (context.method.is_empty() || context.method.eq_ignore_ascii_case("GET"))
@@ -6955,7 +6956,17 @@ async fn run_xtreme_download(
                 );
                 update_task(&app, id, true, |item| item.referer = None);
             }
-            let added = if is_bittorrent && context.proxy_required {
+            let added = if let Some(descriptor) = task.metalink_descriptor.as_deref() {
+                endpoint
+                    .add_metalink_file(
+                        descriptor,
+                        &task.destination,
+                        connections,
+                        &context,
+                        download_limit,
+                    )
+                    .await
+            } else if is_bittorrent && context.proxy_required {
                 Err("xtreme_bittorrent_proxy_unsupported".to_owned())
             } else if is_bittorrent {
                 // Every Torrent/Magnet task is started from a real .torrent
@@ -7200,6 +7211,24 @@ async fn run_xtreme_download(
                 );
                 match status.status.as_str() {
                     "complete" => {
+                        if task.metalink_descriptor.is_some()
+                            && !std::fs::symlink_metadata(&task.destination).is_ok_and(|metadata| {
+                                metadata.is_file()
+                                    && task.expected_size.is_none_or(|size| metadata.len() == size)
+                            })
+                        {
+                            update_task(&app, id, true, |item| {
+                                item.state = DownloadState::Failed {
+                                    message: "metalink_output_mismatch".to_owned(),
+                                };
+                                item.xtreme_gid = None;
+                            });
+                            let _ = endpoint.remove_result(&gid).await;
+                            if let Ok(mut items) = state.xtreme_tasks.lock() {
+                                items.remove(&id);
+                            }
+                            break;
+                        }
                         if is_bittorrent
                             && task
                                 .expected_size
@@ -7250,6 +7279,9 @@ async fn run_xtreme_download(
                         update_task(&app, id, true, |item| {
                             item.received = status.total.max(status.downloaded);
                             item.total = Some(status.total.max(status.downloaded));
+                            if task.metalink_descriptor.is_some() {
+                                item.integrity_verified = true;
+                            }
                             item.progress_percent = Some(100.0);
                             item.download_speed = Some(0);
                             item.upload_speed = Some(0);
@@ -11767,136 +11799,114 @@ async fn run_metalink_manifest(
         }
     };
 
-    let bytes = match response.bytes().await {
-        Ok(bytes) => bytes,
-        Err(error) => {
+    let base = response.url().clone();
+    let mut response = response;
+    let mut bytes = Vec::new();
+    let result = async {
+        let limit = nibiru_xtreme::metalink::MAX_DOCUMENT;
+        if response.content_length().is_some_and(|size| size > limit as u64) {
+            return Err("metalink_manifest_too_large".to_owned());
+        }
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| "metalink_read_failed".to_owned())?
+        {
+            if bytes.len().saturating_add(chunk.len()) > limit {
+                return Err("metalink_manifest_too_large".to_owned());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        nibiru_xtreme::metalink::parse(&bytes, Some(&base))
+            .map_err(|_| "metalink_invalid".to_owned())
+    };
+    let files = tokio::select! {
+        _ = &mut cancellation => {
+            release_worker_slot(&app, id);
+            return;
+        }
+        result = result => result,
+    };
+    let result = files.and_then(|files| {
+        let mut queue = state.queue.lock().map_err(|error| error.to_string())?;
+        // Do not resurrect a task paused or removed during manifest retrieval.
+        if !queue
+            .iter()
+            .any(|item| item.id == id && item.state == DownloadState::Inspecting)
+        {
+            return Ok(0);
+        }
+        let count = files.len();
+        let next = metalink_expanded_queue(&task, files, &queue)?;
+        save_queue(&state, &next)?;
+        *queue = next;
+        Ok(count)
+    });
+    match result {
+        Ok(count) => {
+            if count > 0 {
+                if let Ok(mut identities) = state.request_identities.lock() {
+                    identities.remove(&id);
+                }
+                diagnostic_log(
+                    &state,
+                    "INFO",
+                    "metalink.expanded",
+                    &format!("task={id} children={count}"),
+                );
+            }
+        }
+        Err(message) => {
             update_task(&app, id, true, |item| {
-                item.state = DownloadState::Failed {
-                    message: format!("metalink_read_failed: {error}"),
+                if item.state == DownloadState::Inspecting {
+                    item.state = DownloadState::Failed { message };
                 }
             });
-            if let Ok(mut workers) = state.workers.lock() {
-                workers.remove(&id);
-            }
-            start_next_queued(&app);
-            return;
         }
-    };
-    let files = match parse_metalink(&bytes, Some(&task.source)) {
-        Ok(files) => files,
-        Err(error) => {
-            diagnostic_log(&state, "ERROR", "metalink.invalid", &error.to_string());
-            update_task(&app, id, true, |item| {
-                item.state = DownloadState::Failed {
-                    message: format!("metalink_invalid: {error}"),
-                }
-            });
-            if let Ok(mut workers) = state.workers.lock() {
-                workers.remove(&id);
-            }
-            start_next_queued(&app);
-            return;
-        }
-    };
+    }
+    release_worker_slot(&app, id);
+}
 
-    let destination_directory = task
-        .destination
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .to_string_lossy()
-        .into_owned();
-    let mut prepared = Vec::new();
-    for file in files.into_iter().take(256) {
-        let Some(primary) = file.urls.first().cloned() else {
-            continue;
-        };
-        let fallback_name = suggested_name(&primary);
-        let name = file
-            .name
-            .filter(|name| validate_file_name(name).is_ok())
-            .unwrap_or(fallback_name);
-        prepared.push((
-            primary,
-            name,
-            file.urls.into_iter().skip(1).take(31).collect::<Vec<_>>(),
-            file.size,
-            file.sha256,
-        ));
+/// Build a complete replacement queue before committing it to persistent storage.
+fn metalink_expanded_queue(
+    parent: &DownloadTask,
+    files: Vec<nibiru_xtreme::metalink::File>,
+    queue: &[DownloadTask],
+) -> Result<Vec<DownloadTask>, String> {
+    use nibiru_xtreme::metalink::Algorithm;
+    if files.is_empty() {
+        return Err("metalink_contains_no_downloads".to_owned());
     }
-    if prepared.is_empty() {
-        update_task(&app, id, true, |item| {
-            item.state = DownloadState::Failed {
-                message: "metalink_contains_no_downloads".to_owned(),
-            }
-        });
-        if let Ok(mut workers) = state.workers.lock() {
-            workers.remove(&id);
+    let directory = parent.destination.parent().unwrap_or_else(|| Path::new("."));
+    let mut next = queue.to_vec();
+    next.retain(|item| item.id != parent.id);
+    for file in files {
+        // Do not persist signed or otherwise private mirror URLs in this new descriptor.
+        if file.contains_private_url_state() {
+            return Err("metalink_private_mirror_not_persisted".to_owned());
         }
-        start_next_queued(&app);
-        return;
+        let name = validate_file_name(&file.name)?;
+        let mut mirrors = file.mirrors.clone();
+        mirrors.sort_by_key(|mirror| mirror.priority);
+        let primary = mirrors
+            .first()
+            .ok_or_else(|| "metalink_contains_no_mirrors".to_owned())?;
+        let mut child = DownloadTask::new(primary.url.clone(), directory.join(name));
+        child.metalink_descriptor = Some(file.uri().map_err(|_| "metalink_invalid".to_owned())?);
+        child.mirrors = mirrors.into_iter().skip(1).map(|mirror| mirror.url).collect();
+        child.expected_size = file.size;
+        child.sha256 = file
+            .checksums
+            .iter()
+            .find(|hash| hash.algorithm == Algorithm::Sha256)
+            .map(|hash| hash.hex.clone());
+        child.priority = parent.priority;
+        child.bandwidth_limit = parent.bandwidth_limit;
+        child.connections_override = parent.connections_override;
+        child.auto_extract = parent.auto_extract;
+        reserve_queued_task(&mut next, &mut child, false)?;
     }
-
-    {
-        let mut queue = match state.queue.lock() {
-            Ok(queue) => queue,
-            Err(error) => {
-                update_task(&app, id, true, |item| {
-                    item.state = DownloadState::Failed {
-                        message: error.to_string(),
-                    }
-                });
-                return;
-            }
-        };
-        queue.retain(|item| item.id != id);
-        if let Err(error) = save_queue(&state, &queue) {
-            diagnostic_log(&state, "ERROR", "metalink.queue_replace_failed", &error);
-            return;
-        }
-    }
-    if let Ok(mut identities) = state.request_identities.lock() {
-        identities.remove(&id);
-    }
-    if let Ok(mut workers) = state.workers.lock() {
-        workers.remove(&id);
-    }
-
-    let total_children = prepared.len();
-    let mut accepted = 0_usize;
-    for (primary, name, mirrors, expected_size, sha256) in prepared {
-        match enqueue_download_impl(
-            app.clone(),
-            &state,
-            primary,
-            Some(destination_directory.clone()),
-            Some(name),
-            None,
-            None,
-            Some(mirrors),
-            Some(task.priority),
-            task.bandwidth_limit,
-            task.connections_override,
-            Some(task.auto_extract),
-            expected_size,
-            sha256,
-            None,
-        ) {
-            Ok(_) => accepted += 1,
-            Err(error) => diagnostic_log(
-                &state,
-                "ERROR",
-                "metalink.child_rejected",
-                &format!("error={error}"),
-            ),
-        }
-    }
-    diagnostic_log(
-        &state,
-        "INFO",
-        "metalink.expanded",
-        &format!("task={id} children={accepted}/{total_children}"),
-    );
-    start_next_queued(&app);
+    Ok(next)
 }
 
 fn start_download(
@@ -11932,6 +11942,25 @@ fn start_download(
         "task.dispatched",
         &format!("task={} engine={kind:?}", task.id),
     );
+    if task.metalink_descriptor.is_some() {
+        if limits.dns_enabled {
+            update_task(app, task.id, true, |item| {
+                item.state = DownloadState::Failed {
+                    message: "metalink_custom_dns_unsupported".to_owned(),
+                };
+            });
+            release_worker_slot(app, task.id);
+        } else {
+            tauri::async_runtime::spawn(run_xtreme_download(
+                app.clone(),
+                task.id,
+                task,
+                DownloadKind::Http,
+                cancelled,
+            ));
+        }
+        return Ok(());
+    }
     if kind == DownloadKind::Metalink {
         tauri::async_runtime::spawn(run_metalink_manifest(app.clone(), task.id, task, cancelled));
         return Ok(());
@@ -12384,6 +12413,7 @@ fn redownload_downloads(
         task.thumbnail = original.thumbnail.clone();
         task.companion_audio_url = original.companion_audio_url.clone();
         task.mirrors = original.mirrors.clone();
+        task.metalink_descriptor = original.metalink_descriptor.clone();
         task.priority = original.priority;
         task.bandwidth_limit = original.bandwidth_limit;
         task.connections_override = original.connections_override;
@@ -17666,6 +17696,39 @@ mod log_sanitization_tests {
         assert_eq!(
             sanitize_log_detail("task=abc reason=timeout"),
             "task=abc reason=timeout"
+        );
+    }
+}
+
+#[cfg(test)]
+mod native_metalink_queue_tests {
+    use super::*;
+
+    #[test]
+    fn native_metalink_keeps_piece_hashes_and_queue_metadata() {
+        let hash = "a".repeat(64);
+        let xml = format!(
+            r#"<metalink xmlns="urn:ietf:params:xml:ns:metalink"><file name="sample.bin"><size>4</size><hash type="sha-256">{hash}</hash><pieces length="4" type="sha-256"><hash>{hash}</hash></pieces><url priority="2">https://example.net/sample.bin</url><url priority="1">https://example.org/sample.bin</url></file></metalink>"#
+        );
+        let files = nibiru_xtreme::metalink::parse(xml.as_bytes(), None).unwrap();
+        let expected = files[0].clone();
+        let directory = tempfile::tempdir().unwrap();
+        let mut parent =
+            DownloadTask::new("https://example.org/sample.meta4", directory.path().join("manifest"));
+        parent.priority = 5;
+        let next = metalink_expanded_queue(&parent, files, &[parent.clone()]).unwrap();
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].source, "https://example.org/sample.bin");
+        assert_eq!(next[0].expected_size, Some(4));
+        assert_eq!(next[0].priority, 5);
+        let serialized = serde_json::to_string(&next[0]).unwrap();
+        let restored: DownloadTask = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(
+            nibiru_xtreme::metalink::File::from_uri(
+                restored.metalink_descriptor.as_deref().unwrap()
+            )
+            .unwrap(),
+            Some(expected)
         );
     }
 }
