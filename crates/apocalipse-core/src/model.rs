@@ -74,6 +74,9 @@ pub struct DownloadTask {
     pub companion_audio_url: Option<String>,
     #[serde(default)]
     pub mirrors: Vec<String>,
+    /// Validated native Metalink file descriptor, including all piece hashes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metalink_descriptor: Option<String>,
     #[serde(default)]
     pub priority: i8,
     #[serde(default)]
@@ -125,6 +128,7 @@ impl DownloadTask {
             thumbnail: None,
             companion_audio_url: None,
             mirrors: Vec::new(),
+            metalink_descriptor: None,
             priority: 0,
             bandwidth_limit: None,
             connections_override: None,

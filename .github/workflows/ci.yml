@@ -18,7 +18,10 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  format:
+    uses: ./.github/workflows/rust-format.yml
   build:
+    needs: format
     name: ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -319,6 +322,7 @@ jobs:
           retention-days: 14
 
   linux-compatibility:
+    needs: format
     if: inputs.distribution_checks == true
     name: Linux compatibility · ${{ matrix.name }}
     runs-on: ubuntu-latest

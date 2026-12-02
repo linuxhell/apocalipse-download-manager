@@ -474,13 +474,15 @@ async fn attempt_once(
         .await
         .map_err(|e| Failure::Fatal(e.to_string()))?;
     // A Low-ID source is reached through a server that gave us a High ID, through Kad, or both.
-    let listener = state
-        .incoming
-        .lock()
-        .await
-        .as_ref()
-        .map(|listener| (listener.callbacks(), listener.status().tcp_port));
-    let callbacks = listener.and_then(|(registry, port)| {
+    let listener = state.incoming.lock().await.as_ref().map(|listener| {
+        (
+            listener.callbacks(),
+            listener.status().tcp_port,
+            listener.source_exchange(),
+        )
+    });
+    let source_exchange = listener.as_ref().map(|(_, _, exchange)| exchange.clone());
+    let callbacks = listener.and_then(|(registry, port, _)| {
         let by_server = server
             .as_ref()
             .filter(|connection| !connection.is_low_id())
@@ -499,6 +501,10 @@ async fn attempt_once(
         obfuscation: state.net.prefs().obfuscation,
         events: Some(peer_events(app.clone(), task.file.name.clone())),
         late_sources,
+        source_exchange,
+        // No explicit user-configured IP filter exists in ADM yet. The engine
+        // still applies its built-in validation to discovered peer addresses.
+        ip_filter: None,
     };
     state.events.info(
         "download",
@@ -793,6 +799,7 @@ fn peer_events(app: tauri::AppHandle, name: String) -> ed2k::EventSink {
             PartSlow { peer, index, received, elapsed_ms } => events.warn("peer", "part_slow", json!({"name": name, "peer": peer, "part": index + 1, "received": received, "elapsed_s": seconds(elapsed_ms)})),
             PartDone { peers, peer, index, bytes, elapsed_ms } => events.info("peer", "part_done", json!({"name": name, "peer": peer, "peers": peers, "part": index + 1, "bytes": bytes, "elapsed_s": seconds(elapsed_ms)})),
             PartFailed { peer, index, error, elapsed_ms } => events.warn("peer", "part_failed", json!({"name": name, "peer": peer, "part": index + 1, "error": error, "elapsed_s": seconds(elapsed_ms)})),
+            AichRecovered { index, preserved_blocks, missing_blocks } => events.info("peer", "aich_recovered", json!({"name": name, "part": index + 1, "preserved_blocks": preserved_blocks, "missing_blocks": missing_blocks})),
         }
     })
 }
