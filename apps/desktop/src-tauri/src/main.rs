@@ -18,9 +18,9 @@ mod transfer_speed;
 mod xtreme;
 
 use apocalipse_core::{
-    chunk_directory, classify_url, cleanup_chunk_artifacts, contextual_media_page,
-    partial_path, plan_download, BandwidthLimiter, Capabilities, DownloadEngine, DownloadEvent,
-    DownloadId, DownloadKind, DownloadRequest, DownloadState, DownloadTask,
+    chunk_directory, classify_url, cleanup_chunk_artifacts, contextual_media_page, partial_path,
+    plan_download, BandwidthLimiter, Capabilities, DownloadEngine, DownloadEvent, DownloadId,
+    DownloadKind, DownloadRequest, DownloadState, DownloadTask,
 };
 use apocalipse_core::{tool_artifact_target, verify_tool_download};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
@@ -11804,7 +11804,10 @@ async fn run_metalink_manifest(
     let mut bytes = Vec::new();
     let result = async {
         let limit = nibiru_xtreme::metalink::MAX_DOCUMENT;
-        if response.content_length().is_some_and(|size| size > limit as u64) {
+        if response
+            .content_length()
+            .is_some_and(|size| size > limit as u64)
+        {
             return Err("metalink_manifest_too_large".to_owned());
         }
         while let Some(chunk) = response
@@ -11877,7 +11880,10 @@ fn metalink_expanded_queue(
     if files.is_empty() {
         return Err("metalink_contains_no_downloads".to_owned());
     }
-    let directory = parent.destination.parent().unwrap_or_else(|| Path::new("."));
+    let directory = parent
+        .destination
+        .parent()
+        .unwrap_or_else(|| Path::new("."));
     let mut next = queue.to_vec();
     next.retain(|item| item.id != parent.id);
     for file in files {
@@ -11893,7 +11899,11 @@ fn metalink_expanded_queue(
             .ok_or_else(|| "metalink_contains_no_mirrors".to_owned())?;
         let mut child = DownloadTask::new(primary.url.clone(), directory.join(name));
         child.metalink_descriptor = Some(file.uri().map_err(|_| "metalink_invalid".to_owned())?);
-        child.mirrors = mirrors.into_iter().skip(1).map(|mirror| mirror.url).collect();
+        child.mirrors = mirrors
+            .into_iter()
+            .skip(1)
+            .map(|mirror| mirror.url)
+            .collect();
         child.expected_size = file.size;
         child.sha256 = file
             .checksums
@@ -17713,8 +17723,10 @@ mod native_metalink_queue_tests {
         let files = nibiru_xtreme::metalink::parse(xml.as_bytes(), None).unwrap();
         let expected = files[0].clone();
         let directory = tempfile::tempdir().unwrap();
-        let mut parent =
-            DownloadTask::new("https://example.org/sample.meta4", directory.path().join("manifest"));
+        let mut parent = DownloadTask::new(
+            "https://example.org/sample.meta4",
+            directory.path().join("manifest"),
+        );
         parent.priority = 5;
         let next = metalink_expanded_queue(&parent, files, &[parent.clone()]).unwrap();
         assert_eq!(next.len(), 1);
