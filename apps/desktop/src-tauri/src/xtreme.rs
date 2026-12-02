@@ -924,3 +924,115 @@ mod torrent_destination_tests {
         assert_eq!(requests.await.unwrap().len(), 2);
     }
 }
+
+#[cfg(test)]
+mod native_metalink_rpc_tests {
+    use super::*;
+    use nibiru_xtreme::{engine::Engine, logging::LogSink, rpc::RpcServer};
+    use std::sync::{Arc, Mutex};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    #[tokio::test]
+    async fn real_rpc_rejects_corrupt_mirror_and_preserves_hashes_and_credentials() {
+        let root = tempfile::tempdir().unwrap();
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", origin.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let captured = seen.clone();
+        let origin_task = tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = origin.accept().await.unwrap();
+                let captured = captured.clone();
+                tokio::spawn(async move {
+                    let mut request = Vec::new();
+                    let mut buffer = [0_u8; 1024];
+                    while !request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+                        let Ok(count) = socket.read(&mut buffer).await else {
+                            return;
+                        };
+                        if count == 0 || request.len() + count > 32768 {
+                            return;
+                        }
+                        request.extend_from_slice(&buffer[..count]);
+                    }
+                    let request = String::from_utf8_lossy(&request).into_owned();
+                    let first = request.lines().next().unwrap_or_default();
+                    let body = if first.split_whitespace().nth(1) == Some("/bad") {
+                        b"abd"
+                    } else {
+                        b"abc"
+                    };
+                    let head_only = first.starts_with("HEAD ");
+                    captured.lock().unwrap().push(request);
+                    let header = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nETag: \"stable\"\r\nConnection: close\r\n\r\n";
+                    if socket.write_all(header.as_bytes()).await.is_ok() && !head_only {
+                        let _ = socket.write_all(body).await;
+                    }
+                });
+            }
+        });
+        let log = Arc::new(LogSink::new(None).unwrap());
+        let server = RpcServer::new(
+            Engine::new(log.clone()).unwrap(),
+            log,
+            "test-secret".to_owned(),
+        );
+        let port = reserve_loopback_port(None).unwrap();
+        let server_task = tokio::spawn(async move { server.serve(port).await });
+        let endpoint = Endpoint {
+            base_url: format!("http://127.0.0.1:{port}/jsonrpc"),
+            secret: "test-secret".to_owned(),
+            client: Client::builder()
+                .timeout(Duration::from_secs(5))
+                .build()
+                .unwrap(),
+        };
+        let xml = format!(
+            r#"<metalink xmlns="urn:ietf:params:xml:ns:metalink"><file name="sample.bin"><size>3</size><hash type="sha-256">ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad</hash><pieces length="2" type="sha-1"><hash>da23614e02469a0d7c7bd1bdab5c9c474b1904dc</hash><hash>84a516841ba77a5b4648de2cd0dfcb30ea46dbb4</hash></pieces><url priority="1">{base}/bad</url><url priority="2">{base}/good</url></file></metalink>"#
+        );
+        let file = nibiru_xtreme::metalink::parse(xml.as_bytes(), None)
+            .unwrap()
+            .remove(0);
+        let descriptor = file.uri().unwrap();
+        let destination = root.path().join("sample (1).bin");
+        let mut context = RequestContext::default();
+        context.headers.insert("Authorization".into(), "Bearer private".into());
+        context.headers.insert("Cookie".into(), "sid=private".into());
+        context.headers.insert("Referer".into(), "https://private.example/".into());
+        let result = tokio::time::timeout(Duration::from_secs(45), async {
+            endpoint.wait_ready().await.unwrap();
+            let gid = endpoint
+                .add_metalink_file(&descriptor, &destination, 1, &context, 0)
+                .await
+                .unwrap();
+            loop {
+                let status = endpoint.status(&gid).await.unwrap();
+                assert_ne!(status.status, "error", "{status:?}");
+                if status.status == "complete" {
+                    assert_eq!(status.downloaded, 3);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await;
+        server_task.abort();
+        origin_task.abort();
+        result.expect("Metalink RPC transfer did not complete");
+        assert_eq!(fs::read(&destination).unwrap(), b"abc");
+        assert!(!root.path().join("sample.bin").exists());
+        assert!(!nibiru_xtreme::engine::metalink_staging_directory(&destination).exists());
+        let requests = seen.lock().unwrap();
+        assert!(requests.iter().any(|request| request.starts_with("GET /bad ")));
+        assert!(requests.iter().any(|request| request.starts_with("GET /good ")));
+        for request in requests.iter() {
+            let request = request.to_ascii_lowercase();
+            assert!(!request.contains("authorization:"));
+            assert!(!request.contains("cookie:"));
+            assert!(!request.contains("referer:"));
+        }
+    }
+}

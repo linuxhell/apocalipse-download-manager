@@ -125,7 +125,39 @@ pub fn cleanup(destination: &Path) -> io::Result<()> {
             Ok(()) | Err(_) => std::thread::sleep(Duration::from_millis(100)),
         }
     }
-    Ok(())
+    cleanup_metalink_staging(destination)
+}
+
+/// Let the native engine validate ownership and exact filenames inside its staging directory.
+/// Never recursively delete an arbitrary directory, and keep unrelated files untouched.
+fn cleanup_metalink_staging(destination: &Path) -> io::Result<()> {
+    let stage = nibiru_xtreme::engine::metalink_staging_directory(destination);
+    match fs::symlink_metadata(&stage) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+        Ok(metadata) if !metadata.is_dir() || metadata.file_type().is_symlink() => {
+            return Err(io::Error::other("invalid Metalink staging directory"));
+        }
+        Ok(_) => {}
+    }
+    for attempt in 0..40 {
+        let lock = paths(destination).pop().unwrap();
+        match fs::symlink_metadata(&lock) {
+            Ok(metadata) if !metadata.is_file() || metadata.file_type().is_symlink() => {
+                return Err(io::Error::other("invalid Xtreme lock path"));
+            }
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        match nibiru_xtreme::engine::cleanup_metalink_staging(destination) {
+            Ok(()) => return Ok(()),
+            Err(error) if attempt < 39 && error.to_string().contains("already in use") => {
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            Err(error) => return Err(io::Error::other(error.to_string())),
+        }
+    }
+    Err(io::Error::other("Metalink staging is still in use"))
 }
 
 #[cfg(test)]
@@ -198,6 +230,30 @@ mod tests {
         fs::write(&part, b"keep").unwrap();
         assert!(!cleanup_if_unreferenced(&destination, &[root.join("installer.exe")]).unwrap());
         assert!(part.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn metalink_cleanup_preserves_completed_payload_and_unrelated_files() {
+        let root = root();
+        let destination = root.join("sample.bin");
+        let stage = nibiru_xtreme::engine::metalink_staging_directory(&destination);
+        fs::create_dir(&stage).unwrap();
+        fs::write(stage.join("owner.json"), br#"{"engine":"nibiru-metalink-v1"}"#).unwrap();
+        let partial = stage.join(format!("mirror-{}.nibiru-http.part", "a".repeat(64)));
+        fs::write(&partial, b"partial").unwrap();
+        let neighbor = stage.join("unrelated.txt");
+        fs::write(&neighbor, b"keep").unwrap();
+        fs::write(&destination, b"complete").unwrap();
+        assert!(!cleanup_if_unreferenced(&destination, &[destination.clone()]).unwrap());
+        assert!(partial.exists());
+        assert!(cleanup_if_unreferenced(&destination, &[]).unwrap());
+        assert!(!partial.exists());
+        assert_eq!(fs::read(&neighbor).unwrap(), b"keep");
+        assert_eq!(fs::read(&destination).unwrap(), b"complete");
+        fs::remove_file(neighbor).unwrap();
+        cleanup(&destination).unwrap();
+        assert!(!stage.exists());
         fs::remove_dir_all(root).unwrap();
     }
 
