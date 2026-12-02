@@ -27,12 +27,12 @@ jobs:
   release:
     name: Publish clean release
     needs: validate
-    # Never publish from a feature branch started by workflow_dispatch.
-    # Hold publication until the native engine and ADM interoperability gates pass.
-    if: false
+    # Publish only the validated main commit, after the pinned engine's CI passes too.
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@v4
       - name: Set up Python for packaging checks
@@ -43,6 +43,50 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+
+      - name: Resolve exact native engine source
+        id: engine
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, re, tomllib
+          with open("apps/desktop/src-tauri/Cargo.toml", "rb") as stream:
+              revision = tomllib.load(stream)["dependencies"]["nibiru-xtreme"]["rev"]
+          assert re.fullmatch(r"[0-9a-f]{40}", revision), "Engine must use an exact revision"
+          with open("Cargo.lock", "rb") as stream:
+              native = [p for p in tomllib.load(stream)["package"] if p["name"] == "nibiru-xtreme"]
+          assert len(native) == 1 and native[0]["source"] == f"git+https://github.com/linuxhell/nibiru-xtreme?rev={revision}#{revision}", "Engine lockfile mismatch"
+          with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
+              stream.write(f"sha={revision}\n")
+          PY
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: linuxhell/nibiru-xtreme
+          ref: ${{ steps.engine.outputs.sha }}
+          path: engine-validation
+          persist-credentials: false
+
+      - name: Require exact-main native engine CI and strict audit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENGINE_SHA: ${{ steps.engine.outputs.sha }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, sys
+          sys.path.insert(0, "engine-validation/tools")
+          from prepare_release import check_jobs, entries, gh, require, trusted_run
+          require(gh(f"repos/{os.environ['GITHUB_REPOSITORY']}/git/ref/heads/main")["object"]["sha"] == os.environ["GITHUB_SHA"], "ADM main advanced")
+          repo, sha = "linuxhell/nibiru-xtreme", os.environ["ENGINE_SHA"]
+          require(gh(f"repos/{repo}/git/ref/heads/main")["object"]["sha"] == sha, "Engine main advanced")
+          root = f"repos/{repo}/actions"
+          workflow = gh(f"{root}/workflows/ci.yml")
+          runs = entries(gh(f"{root}/workflows/ci.yml/runs?branch=main&event=push&head_sha={sha}&per_page=100"), "workflow_runs")
+          run = trusted_run(runs, repo, sha, workflow["id"])
+          check_jobs(entries(gh(f"{root}/runs/{run['id']}/jobs?filter=latest&per_page=100"), "jobs"))
+          print(f"Verified native engine {sha}: CI {run['id']} and strict audit passed")
+          PY
 
       - uses: actions/download-artifact@v4
         with:
