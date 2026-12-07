@@ -11,7 +11,6 @@ GOOGLE_VERIFY = ""  # Search Console "HTML tag" verification code
 BASE = "https://linuxhell.github.io/apocalipse-download-manager/"
 REPO = "https://github.com/linuxhell/apocalipse-download-manager"
 DL = REPO + "/releases/latest/download/"
-EXT = "0.3.217"
 # Donation link, set by the repository owner as the Actions variable DONATE_URL
 DONATE_URL = os.environ.get("DONATE_URL", "").strip()
 ROOT = Path(__file__).parent
@@ -83,6 +82,11 @@ T = {
 def btn(file, label, alt=False):
     return f'<a class="btn{" alt" if alt else ""}" href="{DL}{file}">{label}</a>'
 
+def ext(browser, suffix, label):
+    # Extension file names carry a version: site.js resolves the current one.
+    # Without JavaScript (or if the API fails) the link opens the latest release.
+    return f'<a class="btn alt" data-asset="^apocalipse-{browser}-[0-9.]+[.]{suffix}$" href="{REPO}/releases/latest">{label}</a>'
+
 def page(code, path, t):
     up = "../" if path else ""
     alts = "".join(f'<link rel="alternate" hreflang="{c}" href="{BASE}{p}">' for c, p, _ in LANGS)
@@ -113,7 +117,7 @@ def page(code, path, t):
 <div class="card" id="linux"><h3>Linux</h3><p>x64</p>{btn(f+"linux-x64.AppImage", "AppImage")}{btn(f+"linux-x64-portable.tar.gz", "tar.gz", True)}</div>
 <div class="card" id="macos"><h3>macOS</h3><p>Intel (x64)</p>{btn(f+"macos-x64-portable.zip", t["portable"])}</div></div>
 <p class="small center">{t["latest"]} <a href="{DL}SHA256SUMS.txt">{t["sums"]}</a></p>
-<div class="center card" style="margin-top:20px"><h3>{t["ext"]}</h3>{btn(f"apocalipse-chrome-{EXT}.zip","Chrome",True)}{btn(f"apocalipse-edge-{EXT}.zip","Edge",True)}{btn(f"apocalipse-firefox-{EXT}.xpi","Firefox",True)}</div></section>
+<div class="center card" style="margin-top:20px"><h3>{t["ext"]}</h3>{ext("chrome","zip","Chrome")}{ext("edge","zip","Edge")}{ext("firefox","xpi","Firefox")}</div></section>
 <section><h2>{t["start"]}</h2><ol>{steps}</ol></section>
 <section class="center"><h2>{t["donate"]}</h2><a class="btn" href="{donate}">PayPal</a></section>
 </div></main>
