@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Generates the static pages (en, pt-BR, zh-CN). Run: python3 website/build.py"""
+import html
+import os
 from pathlib import Path
 
 # ---- Fill these in and run again ----
@@ -10,6 +12,8 @@ BASE = "https://linuxhell.github.io/apocalipse-download-manager/"
 REPO = "https://github.com/linuxhell/apocalipse-download-manager"
 DL = REPO + "/releases/latest/download/"
 EXT = "0.3.217"
+# Donation link, set by the repository owner as the Actions variable DONATE_URL
+DONATE_URL = os.environ.get("DONATE_URL", "").strip()
 ROOT = Path(__file__).parent
 LANGS = [("en", "", "English"), ("pt-BR", "pt-br/", "Português (BR)"), ("zh-CN", "zh-cn/", "简体中文")]
 
@@ -89,6 +93,7 @@ def page(code, path, t):
     f = "apocalipse-download-manager-"
     cards = "".join(f'<div class="card"><h3>{a}</h3><p>{b}</p></div>' for a, b in t["features"])
     steps = "".join(f"<li>{s}</li>" for s in t["steps"])
+    donate = html.escape(DONATE_URL if DONATE_URL.startswith("https://") else f"{REPO}/blob/main/{t['readme']}")
     return f'''<!doctype html>
 <html lang="{code}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{t["title"]}</title><meta name="description" content="{t["desc"]}">{verify}
@@ -110,8 +115,9 @@ def page(code, path, t):
 <p class="small center">{t["latest"]} <a href="{DL}SHA256SUMS.txt">{t["sums"]}</a></p>
 <div class="center card" style="margin-top:20px"><h3>{t["ext"]}</h3>{btn(f"apocalipse-chrome-{EXT}.zip","Chrome",True)}{btn(f"apocalipse-edge-{EXT}.zip","Edge",True)}{btn(f"apocalipse-firefox-{EXT}.xpi","Firefox",True)}</div></section>
 <section><h2>{t["start"]}</h2><ol>{steps}</ol></section>
+<section class="center"><h2>{t["donate"]}</h2><a class="btn" href="{donate}">PayPal</a></section>
 </div></main>
-<footer><a href="{REPO}">GitHub</a> · <a href="{REPO}/issues">{t["issues"]}</a> · <a href="{REPO}/blob/main/{t["readme"]}">{t["donate"]}</a> · GPL-3.0-or-later</footer>
+<footer><a href="{REPO}">GitHub</a> · <a href="{REPO}/issues">{t["issues"]}</a> · <a href="{donate}">{t["donate"]}</a> · GPL-3.0-or-later</footer>
 {consent}<script src="{up}assets/site.js"></script></body></html>
 '''
 
