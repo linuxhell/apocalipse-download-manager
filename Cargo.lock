@@ -134,7 +134,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "apocalipse-cli"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "anyhow",
  "apocalipse-core",
@@ -144,7 +144,7 @@ dependencies = [
 
 [[package]]
 name = "apocalipse-core"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -171,7 +171,7 @@ dependencies = [
 
 [[package]]
 name = "apocalipse-desktop"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "anyhow",
  "apocalipse-core",
@@ -3853,15 +3853,15 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 [[package]]
 name = "nibiru-platform"
 version = "0.1.0"
-source = "git+https://github.com/linuxhell/nibiru-xtreme?rev=120abaab96c6bebb6e0a96b1c190814ba3010e6b#120abaab96c6bebb6e0a96b1c190814ba3010e6b"
+source = "git+https://github.com/linuxhell/nibiru-xtreme?rev=03076d1c8ec8bf27d833fb4fb1537f8e5fa47dd4#03076d1c8ec8bf27d833fb4fb1537f8e5fa47dd4"
 dependencies = [
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "nibiru-xtreme"
-version = "0.3.2"
-source = "git+https://github.com/linuxhell/nibiru-xtreme?rev=120abaab96c6bebb6e0a96b1c190814ba3010e6b#120abaab96c6bebb6e0a96b1c190814ba3010e6b"
+version = "0.3.3"
+source = "git+https://github.com/linuxhell/nibiru-xtreme?rev=03076d1c8ec8bf27d833fb4fb1537f8e5fa47dd4#03076d1c8ec8bf27d833fb4fb1537f8e5fa47dd4"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3883,6 +3883,8 @@ dependencies = [
  "percent-encoding",
  "reqwest 0.12.28",
  "roxmltree",
+ "rustls",
+ "rustls-platform-verifier",
  "same-file",
  "serde",
  "serde_json",
