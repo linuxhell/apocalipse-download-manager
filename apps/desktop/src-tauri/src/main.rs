@@ -13920,8 +13920,9 @@ fn queue_from_bridge(
         "INFO",
         "bridge.download",
         &format!(
-            "url={} method={} media_kind={} companion_audio={} thumbnail={} expected_size={} user_agent={} cookie_count={} cookie_names={} cookie_bytes={}",
+            "url={} page_url={} method={} media_kind={} companion_audio={} thumbnail={} expected_size={} user_agent={} cookie_count={} cookie_names={} cookie_bytes={}",
             redact_url(&request.url),
+            request.page_url.as_deref().map_or_else(|| "none".to_owned(), redact_url),
             request.request_method.as_deref().unwrap_or("GET"),
             request.media_kind.as_deref().unwrap_or("none"),
             request.audio_url.is_some(),
