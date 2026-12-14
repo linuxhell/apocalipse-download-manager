@@ -1,5 +1,9 @@
 # Apocalipse Download Manager 0.8.22 — Chrome/Edge/Firefox 0.3.217
 
+## 0.9.4 — 2026-12-14
+
+- Links de redirecionamento do tipo `href.li/?https://...` são resolvidos para o endereço real antes do nome e do download. Extensões Chrome/Edge 0.3.218; Firefox permanece no 0.3.217 assinado.
+
 ## 0.9.3 — 2026-12-08
 
 - Integra o Nibiru Xtreme 0.3.3: no Windows e no macOS, certificados HTTPS são validados pelo verificador do sistema, corrigindo downloads recusados por "emissor não confiável".

@@ -13,8 +13,8 @@
 | Windows x64 | [Portable ZIP](https://github.com/linuxhell/apocalipse-download-manager/releases/latest/download/apocalipse-download-manager-windows-x64-portable.zip) |
 | Linux x64 | [Portable tar.gz](https://github.com/linuxhell/apocalipse-download-manager/releases/latest/download/apocalipse-download-manager-linux-x64-portable.tar.gz) · [AppImage](https://github.com/linuxhell/apocalipse-download-manager/releases/latest/download/apocalipse-download-manager-linux-x64.AppImage) |
 | macOS x64 | [Portable ZIP](https://github.com/linuxhell/apocalipse-download-manager/releases/latest/download/apocalipse-download-manager-macos-x64-portable.zip) |
-| Chrome | [0.3.217 ZIP](https://github.com/linuxhell/apocalipse-download-manager/releases/latest/download/apocalipse-chrome-0.3.217.zip) |
-| Edge | [0.3.217 ZIP](https://github.com/linuxhell/apocalipse-download-manager/releases/latest/download/apocalipse-edge-0.3.217.zip) |
+| Chrome | [0.3.218 ZIP](https://github.com/linuxhell/apocalipse-download-manager/releases/latest/download/apocalipse-chrome-0.3.218.zip) |
+| Edge | [0.3.218 ZIP](https://github.com/linuxhell/apocalipse-download-manager/releases/latest/download/apocalipse-edge-0.3.218.zip) |
 | Firefox | [0.3.217 XPI](https://github.com/linuxhell/apocalipse-download-manager/releases/latest/download/apocalipse-firefox-0.3.217.xpi) |
 
 ![Downloads](assets/screenshots/downloads.png)
@@ -29,7 +29,7 @@
 
 ## 0.8.21 版本
 
-新增**设置 > 主题**：在白色与黑色之外提供八套完整配色，并自动同步扩展中的下载和录制按钮。文件夹图标始终为黄色，支持葡萄牙语、英语和简体中文，防止超长文件名挤占进度条，并在当前窗口的折叠面板中显示已确认的文件分块。包含 Chrome/Edge 0.3.217、Mozilla 签名的 Firefox 0.3.217，以及适用于 Windows、Linux 和 Intel macOS 的 ADM。
+新增**设置 > 主题**：在白色与黑色之外提供八套完整配色，并自动同步扩展中的下载和录制按钮。文件夹图标始终为黄色，支持葡萄牙语、英语和简体中文，防止超长文件名挤占进度条，并在当前窗口的折叠面板中显示已确认的文件分块。包含 Chrome/Edge 0.3.218、Mozilla 签名的 Firefox 0.3.218，以及适用于 Windows、Linux 和 Intel macOS 的 ADM。
 
 ## 功能
 
@@ -93,7 +93,7 @@ ED2K 的**预览**按钮在首个分块通过 MD4 校验后启用：最多 **9,7
 
 自动重试在重新检查期间保留当前进程已验证的预览映射。检查结果仍可撤销无效分块；重启程序或手动恢复需要重新验证。如果所有来源都缺少剩余分块，下载会保持未完成状态，保存已有数据并重试。
 
-此版本还修复了 HTTP 锁清理、删除普通下载时的续传标识清理、Xtreme 监听器关闭和加密缓存并发写入。ADM **0.9.0**、Xtreme **0.3.0**、Chrome/Edge **0.3.217**、Firefox **0.3.217**。
+此版本还修复了 HTTP 锁清理、删除普通下载时的续传标识清理、Xtreme 监听器关闭和加密缓存并发写入。ADM **0.9.0**、Xtreme **0.3.0**、Chrome/Edge **0.3.218**、Firefox **0.3.218**。
 
 ## 构建与贡献
 
