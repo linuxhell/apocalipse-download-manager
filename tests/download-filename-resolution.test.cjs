@@ -39,7 +39,7 @@ test("bridge downloads with no real file name probe Content-Disposition, unless 
 
   const bridgeBody = main.slice(
     main.indexOf("fn queue_from_bridge("),
-    main.indexOf("fn queue_from_bridge(") + 2400,
+    main.indexOf("fn queue_from_bridge(") + 3200,
   );
   // Regression #2: a page title is not a file name. The gate used to also
   // require request.title to be empty, but the extension always sends the

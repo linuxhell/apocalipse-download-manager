@@ -21,5 +21,24 @@
       return /\.(?:msu|cab|esd|wim|psf)$/i.test(name) ? name : null;
     } catch { return null; }
   };
-  globalThis.ADM_DOWNLOAD_URLS = Object.freeze({ isMicrosoftUpdateFile, uupFileName });
+  // Link shields such as https://href.li/?https://host/file.iso answer with a
+  // small HTML page; the real file is the address carried in the query. Only
+  // the root path with a bare (or percent-encoded) absolute URL is unwrapped.
+  const unwrapRedirectUrl = (value) => {
+    let current = String(value || "");
+    for (let depth = 0; depth < 3; depth += 1) {
+      let outer;
+      try { outer = new URL(current); } catch { return current; }
+      if (!/^https?:$/.test(outer.protocol) || outer.pathname !== "/" || outer.search.length < 2) return current;
+      let raw = outer.search.slice(1);
+      try { if (/^https?%3a/i.test(raw)) raw = decodeURIComponent(raw); } catch { return current; }
+      if (!/^https?:\/\/[^/\s]/i.test(raw)) return current;
+      let target;
+      try { target = new URL(raw + outer.hash); } catch { return current; }
+      if (!target.hostname || target.origin === outer.origin) return current;
+      current = target.href;
+    }
+    return current;
+  };
+  globalThis.ADM_DOWNLOAD_URLS = Object.freeze({ isMicrosoftUpdateFile, uupFileName, unwrapRedirectUrl });
 })();

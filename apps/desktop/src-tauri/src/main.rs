@@ -9201,6 +9201,48 @@ fn external_error_detail(output: &str, exit_code: Option<i32>) -> String {
     }
 }
 
+/// Link shields such as `https://href.li/?https://host/file.iso` answer with a
+/// small HTML page instead of the file. The real address is carried bare (or
+/// percent-encoded) in the query of a root-path URL; other URLs are untouched.
+fn unwrap_redirect_url(source: &str) -> String {
+    let mut current = source.to_owned();
+    for _ in 0..3 {
+        let Ok(outer) = url::Url::parse(&current) else {
+            break;
+        };
+        if !matches!(outer.scheme(), "http" | "https") || outer.path() != "/" {
+            break;
+        }
+        let Some(query) = outer.query().filter(|query| !query.is_empty()) else {
+            break;
+        };
+        let lowered = query.to_ascii_lowercase();
+        let raw = if lowered.starts_with("http%3a") || lowered.starts_with("https%3a") {
+            match percent_encoding::percent_decode_str(query).decode_utf8() {
+                Ok(decoded) => decoded.into_owned(),
+                Err(_) => break,
+            }
+        } else {
+            query.to_owned()
+        };
+        let lowered = raw.to_ascii_lowercase();
+        if !(lowered.starts_with("http://") || lowered.starts_with("https://")) {
+            break;
+        }
+        let fragment = outer
+            .fragment()
+            .map(|fragment| format!("#{fragment}"))
+            .unwrap_or_default();
+        match url::Url::parse(&format!("{raw}{fragment}")) {
+            Ok(target) if target.host_str().is_some() && target.origin() != outer.origin() => {
+                current = target.into();
+            }
+            _ => break,
+        }
+    }
+    current
+}
+
 fn suggested_name(source: &str) -> String {
     let magnet_name = (classify_url(source) == Some(DownloadKind::Magnet))
         .then(|| {
@@ -11422,6 +11464,7 @@ fn enqueue_download_impl(
     context: Option<DownloadContext>,
 ) -> Result<DownloadTask, String> {
     let diagnostic_trace = context.as_ref().and_then(|c| c.trace_id.clone());
+    let url = unwrap_redirect_url(&url);
     inspect_url(url.clone())?;
     let kind = classify_url(&url).ok_or_else(|| "unsupported_url".to_owned())?;
     if matches!(kind, DownloadKind::Torrent | DownloadKind::Magnet)
@@ -13658,6 +13701,20 @@ fn queue_from_bridge(
     mut request: BridgeDownload,
 ) -> Result<Option<DownloadId>, String> {
     let state = app.state::<AppState>();
+    let unwrapped = unwrap_redirect_url(&request.url);
+    if unwrapped != request.url {
+        diagnostic_log(
+            &state,
+            "INFO",
+            "handoff.redirect_link_unwrapped",
+            &format!(
+                "from={} to={}",
+                redact_url(&request.url),
+                redact_url(&unwrapped)
+            ),
+        );
+        request.url = unwrapped;
+    }
     // A page title is not a file name: for a plain "file" capture like
     // gopeed.com/api/download?tpl=..., the extension sends the tab's title
     // (e.g. "gopeed.com") alongside a generic file_name ("download"), which
@@ -16155,6 +16212,35 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn redirect_shield_links_are_unwrapped_to_the_real_file() {
+        let iso = "https://rescuedisk.kaspersky-labs.com/updatable/2024/krd.iso";
+        assert_eq!(unwrap_redirect_url(&format!("https://href.li/?{iso}")), iso);
+        assert_eq!(
+            unwrap_redirect_url("https://href.li/?https%3A%2F%2Fexample.com%2Fa%2Fb.zip%3Fx%3D1"),
+            "https://example.com/a/b.zip?x=1"
+        );
+        assert_eq!(
+            unwrap_redirect_url("https://a.example/?https://b.example/?https://c.example/f.iso"),
+            "https://c.example/f.iso"
+        );
+        for untouched in [
+            "https://example.com/download?https://other.example/f.iso",
+            "https://example.com/?page=2",
+            "https://example.com/",
+            "https://example.com/?https://example.com/f.iso",
+            "https://example.com/?javascript:alert(1)",
+            "magnet:?xt=urn:btih:abc",
+            "not a url",
+        ] {
+            assert_eq!(unwrap_redirect_url(untouched), untouched);
+        }
+        assert_eq!(
+            suggested_name(&unwrap_redirect_url(&format!("https://href.li/?{iso}"))),
+            "krd.iso"
+        );
+    }
+
     fn rule(pattern: &str, connections: Option<usize>) -> HostRule {
         HostRule {
             pattern: pattern.to_owned(),

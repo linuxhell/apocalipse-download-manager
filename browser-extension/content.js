@@ -1223,7 +1223,8 @@
   // over, instead of the previous silent `return null` that left every such
   // case invisible in a support bundle.
   const downloadableLink = (anchor) => {
-    const url = absolute(anchor?.href);
+    const wrapped = absolute(anchor?.href);
+    const url = wrapped ? (globalThis.ADM_DOWNLOAD_URLS?.unwrapRedirectUrl(wrapped) || wrapped) : wrapped;
     if (!url) return { url: null, reason: "no_href" };
     if (!/^https?:/i.test(url)) return { url: null, reason: "non_http_scheme" };
     if (new URL(url).pathname.toLowerCase().endsWith(".torrent")) return { url, reason: "torrent_extension" };
