@@ -1,5 +1,9 @@
 # Apocalipse Download Manager 0.8.22 — Chrome/Edge/Firefox 0.3.217
 
+## 0.9.6 — 2026-12-16
+
+- Vídeos do X (Twitter) são baixados com áudio, pela página do tweet com o yt-dlp, quando a captura é uma lista de vídeo sem som do `video.twimg.com`.
+
 ## 0.9.5 — 2026-12-14
 
 - Motor Nibiru Xtreme 0.3.4 registra no diagnóstico o motivo de downloads recusados pelo site (cabeçalhos úteis, nomes de cookies, início da página de erro e causa provável). O log dos downloads do navegador inclui a página de origem.
