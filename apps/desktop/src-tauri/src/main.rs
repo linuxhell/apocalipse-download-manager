@@ -6802,6 +6802,51 @@ fn same_registrable_site(left: &str, right: &str) -> bool {
     matches!((site(left), site(right)), (Some(a), Some(b)) if a == b)
 }
 
+/// X/Twitter hands the browser one HLS playlist per rendition. The video
+/// variants (`.../pl/avc1/720x1280/TOKEN.m3u8`) carry no sound; the audio lives
+/// in a sibling rendition that only the master playlist (`.../pl/TOKEN.m3u8`)
+/// references. Returns the master address for such a rendition URL.
+fn twitter_hls_master_candidate(source: &str) -> Option<String> {
+    let mut parsed = url::Url::parse(source).ok()?;
+    if parsed.scheme() != "https" || parsed.host_str()? != "video.twimg.com" {
+        return None;
+    }
+    let segments: Vec<String> = parsed.path_segments()?.map(str::to_owned).collect();
+    let pl = segments.iter().position(|segment| segment == "pl")?;
+    let rest = &segments[pl + 1..];
+    let token = rest.last()?;
+    let is_rendition = rest.len() == 3
+        && matches!(rest[0].as_str(), "avc1" | "hevc" | "vp9" | "mp4a")
+        && token.ends_with(".m3u8");
+    if !is_rendition {
+        return None;
+    }
+    let mut master = segments[..=pl].to_vec();
+    master.push(token.clone());
+    parsed.set_path(&format!("/{}", master.join("/")));
+    Some(parsed.to_string())
+}
+
+/// Replaces an X rendition playlist with its master when the master loads and
+/// declares separate audio, so the engine downloads video and sound together.
+/// Any failure keeps the original address.
+async fn resolve_twitter_hls_master(source: &str) -> Option<String> {
+    let candidate = twitter_hls_master_candidate(source)?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .build()
+        .ok()?;
+    let response = client.get(&candidate).send().await.ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let body = response.text().await.ok()?;
+    (body.starts_with("#EXTM3U")
+        && body.contains("#EXT-X-STREAM-INF")
+        && body.contains("TYPE=AUDIO"))
+    .then_some(candidate)
+}
+
 /// Some CDNs (video.twimg.com) answer 403 when the request carries the Referer of
 /// the third-party page that embedded the media, although the browser played it
 /// without one (`referrerpolicy="no-referrer"`). Probe once before handing the URL
@@ -7365,7 +7410,7 @@ fn release_worker_slot(app: &tauri::AppHandle, id: uuid::Uuid) {
 async fn run_external_download(
     app: tauri::AppHandle,
     id: DownloadId,
-    task: DownloadTask,
+    mut task: DownloadTask,
     kind: DownloadKind,
     mut cancellation: oneshot::Receiver<()>,
 ) {
@@ -7392,6 +7437,21 @@ async fn run_external_download(
                 release_worker_slot(&app, id);
                 return;
             }
+        }
+    }
+    if kind == DownloadKind::Hls {
+        if let Some(master) = resolve_twitter_hls_master(&task.source).await {
+            diagnostic_log(
+                &app.state::<AppState>(),
+                "INFO",
+                "external.hls_master_resolved",
+                &format!(
+                    "task={id} from={} to={}",
+                    redact_url(&task.source),
+                    redact_url(&master)
+                ),
+            );
+            task.source = master;
         }
     }
     log_network_route(
@@ -16213,6 +16273,32 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn twitter_video_rendition_playlists_resolve_to_the_master() {
+        assert_eq!(
+            twitter_hls_master_candidate(
+                "https://video.twimg.com/amplify_video/2132089921854660608/pl/avc1/720x1280/Wk4lVK0Vz9bbub8d.m3u8"
+            )
+            .as_deref(),
+            Some("https://video.twimg.com/amplify_video/2132089921854660608/pl/Wk4lVK0Vz9bbub8d.m3u8")
+        );
+        assert_eq!(
+            twitter_hls_master_candidate(
+                "https://video.twimg.com/ext_tw_video/9/pu/pl/mp4a/128000/Tok.m3u8?tag=12"
+            )
+            .as_deref(),
+            Some("https://video.twimg.com/ext_tw_video/9/pu/pl/Tok.m3u8?tag=12")
+        );
+        for untouched in [
+            "https://video.twimg.com/amplify_video/1/pl/Tok.m3u8",
+            "https://example.com/amplify_video/1/pl/avc1/720x1280/Tok.m3u8",
+            "http://video.twimg.com/amplify_video/1/pl/avc1/720x1280/Tok.m3u8",
+            "https://video.twimg.com/amplify_video/1/vid/720x1280/Tok.mp4",
+        ] {
+            assert_eq!(twitter_hls_master_candidate(untouched), None, "{untouched}");
+        }
+    }
+
     #[test]
     fn redirect_shield_links_are_unwrapped_to_the_real_file() {
         let iso = "https://rescuedisk.kaspersky-labs.com/updatable/2024/krd.iso";
