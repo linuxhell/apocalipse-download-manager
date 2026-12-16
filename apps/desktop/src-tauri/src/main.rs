@@ -6802,77 +6802,25 @@ fn same_registrable_site(left: &str, right: &str) -> bool {
     matches!((site(left), site(right)), (Some(a), Some(b)) if a == b)
 }
 
-/// X/Twitter hands the browser one HLS playlist per rendition. The video
-/// variants (`.../pl/avc1/720x1280/TOKEN.m3u8`) carry no sound; the audio lives
-/// in a sibling rendition that only the master playlist (`.../pl/TOKEN.m3u8`)
-/// references. Returns the master address for such a rendition URL.
-fn twitter_hls_master_candidate(source: &str) -> Option<String> {
-    let mut parsed = url::Url::parse(source).ok()?;
-    if parsed.scheme() != "https" || parsed.host_str()? != "video.twimg.com" {
-        return None;
-    }
-    let segments: Vec<String> = parsed.path_segments()?.map(str::to_owned).collect();
-    let pl = segments.iter().position(|segment| segment == "pl")?;
-    let rest = &segments[pl + 1..];
-    let token = rest.last()?;
-    let is_rendition = rest.len() == 3
-        && matches!(rest[0].as_str(), "avc1" | "hevc" | "vp9" | "mp4a")
-        && token.ends_with(".m3u8");
-    if !is_rendition {
-        return None;
-    }
-    let mut master = segments[..=pl].to_vec();
-    master.push(token.clone());
-    parsed.set_path(&format!("/{}", master.join("/")));
-    Some(parsed.to_string())
-}
-
-/// Replaces an X rendition playlist with its master when the master loads and
-/// declares separate audio, so the engine downloads video and sound together.
-/// Any failure keeps the original address; the second value says why.
-async fn resolve_twitter_hls_master(source: &str) -> (Option<String>, String) {
-    let Some(candidate) = twitter_hls_master_candidate(source) else {
-        return (None, "not_a_twitter_rendition".to_owned());
-    };
-    let Ok(client) = reqwest::Client::builder()
-        .timeout(Duration::from_secs(8))
-        .user_agent(
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
-        )
-        .build()
-    else {
-        return (None, "client_build_failed".to_owned());
-    };
-    let response = match client
-        .get(&candidate)
-        .header("Accept", "*/*")
-        .header("Origin", "https://x.com")
-        .send()
-        .await
+/// X/Twitter serves one HLS playlist per rendition. The video renditions
+/// (`.../pl/avc1/720x1280/TOKEN.m3u8`) carry no sound, and the playlist that
+/// references the audio cannot be derived from them. The tweet page can: when a
+/// capture is such a playlist and the page it came from is a tweet permalink,
+/// return that permalink so yt-dlp resolves video and audio together.
+fn twitter_status_page_for_rendition(source: &str, page_url: Option<&str>) -> Option<String> {
+    let parsed = url::Url::parse(source).ok()?;
+    if parsed.scheme() != "https"
+        || parsed.host_str()? != "video.twimg.com"
+        || !parsed.path().ends_with(".m3u8")
+        || !parsed.path().contains("/pl/")
     {
-        Ok(response) => response,
-        Err(error) => return (None, format!("master_request_failed error={error}")),
-    };
-    let status = response.status();
-    if !status.is_success() {
-        return (None, format!("master_status={status}"));
+        return None;
     }
-    let body = response.text().await.unwrap_or_default();
-    let has_audio = body.contains("TYPE=AUDIO");
-    let is_master = body.starts_with("#EXTM3U") && body.contains("#EXT-X-STREAM-INF");
-    if is_master && has_audio {
-        (Some(candidate), "master_with_audio".to_owned())
-    } else {
-        let start: String = body
-            .chars()
-            .take(240)
-            .collect::<String>()
-            .replace(['\r', '\n'], " ");
-        (
-            None,
-            format!("master_without_audio is_master={is_master} has_audio={has_audio} body_start={start:?}"),
-        )
-    }
+    let page = page_url.filter(|page| apocalipse_core::classifier::is_x_status_page(page))?;
+    let mut page = url::Url::parse(page).ok()?;
+    page.set_query(None);
+    page.set_fragment(None);
+    Some(page.to_string())
 }
 
 /// Some CDNs (video.twimg.com) answer 403 when the request carries the Referer of
@@ -7438,7 +7386,7 @@ fn release_worker_slot(app: &tauri::AppHandle, id: uuid::Uuid) {
 async fn run_external_download(
     app: tauri::AppHandle,
     id: DownloadId,
-    mut task: DownloadTask,
+    task: DownloadTask,
     kind: DownloadKind,
     mut cancellation: oneshot::Receiver<()>,
 ) {
@@ -7465,24 +7413,6 @@ async fn run_external_download(
                 release_worker_slot(&app, id);
                 return;
             }
-        }
-    }
-    if kind == DownloadKind::Hls {
-        let (master, reason) = resolve_twitter_hls_master(&task.source).await;
-        if reason != "not_a_twitter_rendition" {
-            diagnostic_log(
-                &app.state::<AppState>(),
-                "INFO",
-                "external.hls_master_resolved",
-                &format!(
-                    "task={id} from={} resolved={} reason={reason}",
-                    redact_url(&task.source),
-                    master.is_some()
-                ),
-            );
-        }
-        if let Some(master) = master {
-            task.source = master;
         }
     }
     log_network_route(
@@ -13806,6 +13736,16 @@ fn queue_from_bridge(
         );
         request.url = unwrapped;
     }
+    if let Some(page) = twitter_status_page_for_rendition(&request.url, request.page_url.as_deref())
+    {
+        diagnostic_log(
+            &state,
+            "INFO",
+            "handoff.x_rendition_to_tweet_page",
+            &format!("from={} to={}", redact_url(&request.url), redact_url(&page)),
+        );
+        request.url = page;
+    }
     // A page title is not a file name: for a plain "file" capture like
     // gopeed.com/api/download?tpl=..., the extension sends the tab's title
     // (e.g. "gopeed.com") alongside a generic file_name ("download"), which
@@ -16305,29 +16245,29 @@ fn main() {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn twitter_video_rendition_playlists_resolve_to_the_master() {
+    fn x_video_renditions_are_downloaded_through_their_tweet_page() {
+        let rendition =
+            "https://video.twimg.com/amplify_video/2132089921854660608/pl/avc1/720x1280/Wk4lVK0Vz9bbub8d.m3u8";
         assert_eq!(
-            twitter_hls_master_candidate(
-                "https://video.twimg.com/amplify_video/2132089921854660608/pl/avc1/720x1280/Wk4lVK0Vz9bbub8d.m3u8"
+            twitter_status_page_for_rendition(
+                rendition,
+                Some("https://x.com/NewsLiberdade/status/2132169620052488289?s=20")
             )
             .as_deref(),
-            Some("https://video.twimg.com/amplify_video/2132089921854660608/pl/Wk4lVK0Vz9bbub8d.m3u8")
+            Some("https://x.com/NewsLiberdade/status/2132169620052488289")
+        );
+        assert_eq!(twitter_status_page_for_rendition(rendition, None), None);
+        assert_eq!(
+            twitter_status_page_for_rendition(rendition, Some("https://x.com/home")),
+            None
         );
         assert_eq!(
-            twitter_hls_master_candidate(
-                "https://video.twimg.com/ext_tw_video/9/pu/pl/mp4a/128000/Tok.m3u8?tag=12"
-            )
-            .as_deref(),
-            Some("https://video.twimg.com/ext_tw_video/9/pu/pl/Tok.m3u8?tag=12")
+            twitter_status_page_for_rendition(
+                "https://example.com/pl/a.m3u8",
+                Some("https://x.com/a/status/1")
+            ),
+            None
         );
-        for untouched in [
-            "https://video.twimg.com/amplify_video/1/pl/Tok.m3u8",
-            "https://example.com/amplify_video/1/pl/avc1/720x1280/Tok.m3u8",
-            "http://video.twimg.com/amplify_video/1/pl/avc1/720x1280/Tok.m3u8",
-            "https://video.twimg.com/amplify_video/1/vid/720x1280/Tok.mp4",
-        ] {
-            assert_eq!(twitter_hls_master_candidate(untouched), None, "{untouched}");
-        }
     }
 
     #[test]

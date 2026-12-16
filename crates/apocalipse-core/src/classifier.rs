@@ -64,6 +64,28 @@ pub fn vimeo_player_url(input: &str) -> Option<String> {
     Some(player.into())
 }
 
+/// A tweet permalink (`x.com/<user>/status/<id>`), which yt-dlp can resolve to
+/// the video together with its audio.
+pub fn is_x_status_page(input: &str) -> bool {
+    let Ok(url) = Url::parse(input) else {
+        return false;
+    };
+    if url.scheme() != "https"
+        || !matches!(
+            url.domain(),
+            Some("x.com" | "www.x.com" | "twitter.com" | "www.twitter.com" | "mobile.twitter.com")
+        )
+    {
+        return false;
+    }
+    let mut parts = url.path_segments().into_iter().flatten();
+    matches!(
+        (parts.next(), parts.next(), parts.next()),
+        (Some(user), Some("status"), Some(id))
+            if !user.is_empty() && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
+    )
+}
+
 pub fn classify_url(input: &str) -> Option<DownloadKind> {
     if input.starts_with("magnet:?") {
         return Some(DownloadKind::Magnet);
@@ -101,6 +123,7 @@ pub fn classify_url(input: &str) -> Option<DownloadKind> {
     } else if path.ends_with(".meta4") || path.ends_with(".metalink") {
         Some(DownloadKind::Metalink)
     } else if is_vimeo_video_page(&url)
+        || is_x_status_page(input)
         || url
             .domain()
             .is_some_and(|host| host == "reddit.com" || host.ends_with(".reddit.com"))
@@ -139,6 +162,30 @@ pub fn classify_url(input: &str) -> Option<DownloadKind> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tweet_permalinks_are_media_pages() {
+        for page in [
+            "https://x.com/NewsLiberdade/status/2132169620052488289",
+            "https://twitter.com/a/status/1?s=20",
+            "https://www.x.com/a/status/12/video/1",
+        ] {
+            assert_eq!(classify_url(page), Some(DownloadKind::MediaPage), "{page}");
+        }
+        for other in [
+            "https://x.com/home",
+            "https://x.com/a/status/abc",
+            "https://x.com/a",
+            "https://example.com/a/status/1",
+            "http://x.com/a/status/1",
+        ] {
+            assert_ne!(
+                classify_url(other),
+                Some(DownloadKind::MediaPage),
+                "{other}"
+            );
+        }
+    }
 
     #[test]
     fn vimeo_player_resolution_retains_the_video_and_unlisted_hash() {
