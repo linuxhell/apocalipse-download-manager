@@ -6829,22 +6829,50 @@ fn twitter_hls_master_candidate(source: &str) -> Option<String> {
 
 /// Replaces an X rendition playlist with its master when the master loads and
 /// declares separate audio, so the engine downloads video and sound together.
-/// Any failure keeps the original address.
-async fn resolve_twitter_hls_master(source: &str) -> Option<String> {
-    let candidate = twitter_hls_master_candidate(source)?;
-    let client = reqwest::Client::builder()
+/// Any failure keeps the original address; the second value says why.
+async fn resolve_twitter_hls_master(source: &str) -> (Option<String>, String) {
+    let Some(candidate) = twitter_hls_master_candidate(source) else {
+        return (None, "not_a_twitter_rendition".to_owned());
+    };
+    let Ok(client) = reqwest::Client::builder()
         .timeout(Duration::from_secs(8))
+        .user_agent(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
+        )
         .build()
-        .ok()?;
-    let response = client.get(&candidate).send().await.ok()?;
-    if !response.status().is_success() {
-        return None;
+    else {
+        return (None, "client_build_failed".to_owned());
+    };
+    let response = match client
+        .get(&candidate)
+        .header("Accept", "*/*")
+        .header("Origin", "https://x.com")
+        .send()
+        .await
+    {
+        Ok(response) => response,
+        Err(error) => return (None, format!("master_request_failed error={error}")),
+    };
+    let status = response.status();
+    if !status.is_success() {
+        return (None, format!("master_status={status}"));
     }
-    let body = response.text().await.ok()?;
-    (body.starts_with("#EXTM3U")
-        && body.contains("#EXT-X-STREAM-INF")
-        && body.contains("TYPE=AUDIO"))
-    .then_some(candidate)
+    let body = response.text().await.unwrap_or_default();
+    let has_audio = body.contains("TYPE=AUDIO");
+    let is_master = body.starts_with("#EXTM3U") && body.contains("#EXT-X-STREAM-INF");
+    if is_master && has_audio {
+        (Some(candidate), "master_with_audio".to_owned())
+    } else {
+        let start: String = body
+            .chars()
+            .take(240)
+            .collect::<String>()
+            .replace(['\r', '\n'], " ");
+        (
+            None,
+            format!("master_without_audio is_master={is_master} has_audio={has_audio} body_start={start:?}"),
+        )
+    }
 }
 
 /// Some CDNs (video.twimg.com) answer 403 when the request carries the Referer of
@@ -7440,17 +7468,20 @@ async fn run_external_download(
         }
     }
     if kind == DownloadKind::Hls {
-        if let Some(master) = resolve_twitter_hls_master(&task.source).await {
+        let (master, reason) = resolve_twitter_hls_master(&task.source).await;
+        if reason != "not_a_twitter_rendition" {
             diagnostic_log(
                 &app.state::<AppState>(),
                 "INFO",
                 "external.hls_master_resolved",
                 &format!(
-                    "task={id} from={} to={}",
+                    "task={id} from={} resolved={} reason={reason}",
                     redact_url(&task.source),
-                    redact_url(&master)
+                    master.is_some()
                 ),
             );
+        }
+        if let Some(master) = master {
             task.source = master;
         }
     }
