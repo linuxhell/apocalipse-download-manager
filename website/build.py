@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
 """Generates the static pages (en, pt-BR, zh-CN). Run: python3 website/build.py"""
+import base64
+import json
+import re
+import shutil
+from io import BytesIO
+from zipfile import ZipFile, ZIP_DEFLATED
 import html
 import os
 from pathlib import Path
@@ -82,10 +88,48 @@ T = {
 def btn(file, label, alt=False):
     return f'<a class="btn{" alt" if alt else ""}" href="{DL}{file}">{label}</a>'
 
+def package_extensions():
+    # Build direct links even when the GitHub API is unavailable or rate limited.
+    source = ROOT.parent / "browser-extension"
+    dest = ROOT / "downloads"
+    dest.mkdir(exist_ok=True)
+    version = json.loads((source / "manifest.json").read_text(encoding="utf-8"))["version"]
+    chrome = dest / f"apocalipse-chrome-{version}.zip"
+    with ZipFile(chrome, "w", ZIP_DEFLATED) as archive:
+        for file in sorted(source.rglob("*")):
+            if file.is_file() and not any(p.startswith(".") for p in file.relative_to(source).parts):
+                archive.write(file, file.relative_to(source))
+    shutil.copyfile(chrome, dest / f"apocalipse-edge-{version}.zip")
+
+    # Preserve Mozilla's original bytes. Never serve an unsigned Firefox build.
+    signed = ROOT.parent / "packaging" / "firefox"
+    versions = set()
+    for file in signed.glob("apocalipse-firefox-*.xpi*"):
+        match = re.fullmatch(r"apocalipse-firefox-(\d+(?:\.\d+)*)\.xpi(?:\.b64\.part000)?", file.name)
+        if match:
+            versions.add(match[1])
+    fx = max(versions, key=lambda v: tuple(map(int, v.split("."))))
+    path = signed / f"apocalipse-firefox-{fx}.xpi"
+    if path.exists():
+        data = path.read_bytes()
+    else:
+        parts = sorted(signed.glob(path.name + ".b64.part*"))
+        data = base64.b64decode(b"".join(part.read_bytes() for part in parts))
+    with ZipFile(BytesIO(data)) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        if (manifest["version"] != fx or archive.testzip()
+                or manifest["browser_specific_settings"]["gecko"]["id"] != "apocalipse-download-manager@linuxhell"
+                or "META-INF/mozilla.rsa" not in archive.namelist()):
+            raise ValueError(f"Invalid Firefox package: {path.name}")
+    (dest / path.name).write_bytes(data)
+    return {"chrome": version, "edge": version, "firefox": fx}
+
+versions = package_extensions()
+
 def ext(browser, suffix, label):
-    # Extension file names carry a version: site.js resolves the current one.
-    # Without JavaScript (or if the API fails) the link opens the latest release.
-    return f'<a class="btn alt" data-asset="^apocalipse-{browser}-[0-9.]+[.]{suffix}$" href="{REPO}/releases/latest">{label}</a>'
+    version = versions[browser]
+    file = f"apocalipse-{browser}-{version}.{suffix}"
+    return f'<a class="btn alt" href="{BASE}downloads/{file}" download="{file}">{label} {version}</a>'
 
 def page(code, path, t):
     up = "../" if path else ""
