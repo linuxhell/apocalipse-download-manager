@@ -5,7 +5,7 @@ import json
 import re
 import shutil
 from io import BytesIO
-from zipfile import ZipFile, ZIP_DEFLATED
+from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 import html
 import os
 from pathlib import Path
@@ -98,7 +98,7 @@ def package_extensions():
     with ZipFile(chrome, "w", ZIP_DEFLATED) as archive:
         for file in sorted(source.rglob("*")):
             if file.is_file() and not any(p.startswith(".") for p in file.relative_to(source).parts):
-                archive.write(file, file.relative_to(source))
+                archive.writestr(ZipInfo(file.relative_to(source).as_posix()), file.read_bytes(), ZIP_DEFLATED)
     shutil.copyfile(chrome, dest / f"apocalipse-edge-{version}.zip")
 
     # Preserve Mozilla's original bytes. Never serve an unsigned Firefox build.

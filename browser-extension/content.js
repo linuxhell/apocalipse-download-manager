@@ -1555,6 +1555,79 @@
     if (/(^|\.)(?:x|twitter)\.com$/.test(host)) return "x";
     return "generic";
   };
+  const xStatus = value => {
+    if (!value) return null;
+    try {
+      const u = new URL(value, location.href);
+      if (u.protocol !== "https:" || !/^(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(u.hostname)) return null;
+      const match = u.pathname.match(/^\/(\w{1,15})\/status\/(\d+)(?:\/video\/([1-9]\d*))?\/?$/);
+      return match ? "https://x.com/" + match[1] + "/status/" + match[2] + (match[3] ? "/video/" + match[3] : "") : null;
+    } catch { return null; }
+  };
+  const xPostForVideo = video => {
+    const selector = 'article, [data-testid="tweet"]';
+    const direct = xStatus(video.closest('a[href*="/status/"]')?.href);
+    if (direct) return direct;
+    let post = video.closest(selector);
+    // X can render the video in a separate layer above the timeline.
+    if (!post) {
+      const r = video.getBoundingClientRect();
+      const hits = [...document.querySelectorAll(selector)].filter(node => {
+        const b = node.getBoundingClientRect();
+        const width = Math.max(0, Math.min(b.right,r.right)-Math.max(b.left,r.left));
+        const height = Math.max(0, Math.min(b.bottom,r.bottom)-Math.max(b.top,r.top));
+        return r.width > 0 && r.height > 0 && width*height >= .8*r.width*r.height;
+      });
+      if (hits.length === 1) post = hits[0];
+      if (hits.length > 1) return null;
+    }
+    if (!post) return xStatus(location.href);
+    const quote = video.closest('div[role="link"]');
+    const scope = quote && post.contains(quote) ? quote : post;
+    const timed = new Set(), other = new Set();
+    for (const a of scope.querySelectorAll('a[href*="/status/"]')) {
+      if (a.closest(selector) !== post) continue;
+      const quoted = a.closest('div[role="link"]');
+      if (quoted && post.contains(quoted) && quoted !== scope) continue;
+      const url = xStatus(a.href);
+      if (url) (a.querySelector("time") ? timed : other).add(url);
+    }
+    const links = timed.size ? timed : other;
+    return links.size === 1 ? [...links][0] : null;
+  };
+  const sendXVideo = async (video, button, trace, traceId, restore) => {
+    if (button.disabled) return;
+    button.disabled = true;
+    button.textContent = "…";
+    try {
+      trace("overlay_download_clicked", "download", { tag: "VIDEO", x: true });
+      let url = xPostForVideo(video);
+      if (!url) {
+        trace("x_post_unresolved", "download", { x: true });
+        const value = window.prompt("Não consegui identificar o vídeo. Cole o link da publicação do X (Compartilhar → Copiar link) ou abra a publicação e clique em Baixar novamente.");
+        if (value === null) { restore(); return; }
+        url = xStatus(value.trim());
+        if (!url) throw new Error("Use um link como https://x.com/usuario/status/123.");
+      }
+      trace("overlay_download_candidate_selected", "download", { candidate: url, x: true });
+      const result = await chrome.runtime.sendMessage({type: "APOCALIPSE_DOWNLOAD", item: {
+        traceId, url, pageExtractor: true, requestUrls: [], kind: "video",
+        title: document.title, userAgent: navigator.userAgent
+      }});
+      if (!result?.ok) throw new Error(result?.error || "Verifique se o Apocalipse está aberto.");
+      trace("overlay_download_handed_off", "download", { target: result.target });
+      button.textContent = "✓";
+      button.title = "Enviado ao Apocalipse";
+    } catch (err) {
+      trace("overlay_download_failed", "download", { error: String(err) });
+      button.textContent = "⚠";
+      button.title = String(err.message || err);
+      window.alert("Apocalipse — " + button.title);
+    } finally {
+      button.disabled = false;
+      setTimeout(restore, 2000);
+    }
+  };
   const socialPlayerVisible = element => {
     const rect = element?.getBoundingClientRect?.();
     return Boolean(rect && rect.width >= 100 && rect.height >= 55
@@ -1855,6 +1928,9 @@
         event.preventDefault();
         event.stopPropagation();
         const restoreDownloadLabel = () => { button.textContent = `⇩ ${downloadLabel()}`; };
+        if (element.tagName === "VIDEO" && socialPlatform() === "x") {
+          return sendXVideo(element, button, trace, actionId, restoreDownloadLabel);
+        }
         const clickSource = String(element.currentSrc || element.src || "");
         const clickPage = location.href;
         const socialVideo = isFacebookVideo || (isTikTokPage && element.tagName === "VIDEO") || (isRedditPage() && element.tagName === "VIDEO");

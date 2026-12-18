@@ -13,9 +13,9 @@ Free, portable download manager for Windows, Linux and macOS x64.
 | Windows x64 | [Portable ZIP](https://github.com/linuxhell/apocalipse-download-manager/releases/latest/download/apocalipse-download-manager-windows-x64-portable.zip) |
 | Linux x64 | [Portable tar.gz](https://github.com/linuxhell/apocalipse-download-manager/releases/latest/download/apocalipse-download-manager-linux-x64-portable.tar.gz) · [AppImage](https://github.com/linuxhell/apocalipse-download-manager/releases/latest/download/apocalipse-download-manager-linux-x64.AppImage) |
 | macOS x64 | [Portable ZIP](https://github.com/linuxhell/apocalipse-download-manager/releases/latest/download/apocalipse-download-manager-macos-x64-portable.zip) |
-| Chrome | [0.3.218 ZIP](https://github.com/linuxhell/apocalipse-download-manager/releases/latest/download/apocalipse-chrome-0.3.218.zip) |
-| Edge | [0.3.218 ZIP](https://github.com/linuxhell/apocalipse-download-manager/releases/latest/download/apocalipse-edge-0.3.218.zip) |
-| Firefox | [0.3.217 XPI](https://github.com/linuxhell/apocalipse-download-manager/releases/latest/download/apocalipse-firefox-0.3.217.xpi) |
+| Chrome | [0.3.219 ZIP](https://linuxhell.github.io/apocalipse-download-manager/downloads/apocalipse-chrome-0.3.219.zip) |
+| Edge | [0.3.219 ZIP](https://linuxhell.github.io/apocalipse-download-manager/downloads/apocalipse-edge-0.3.219.zip) |
+| Firefox | [0.3.219 XPI](https://linuxhell.github.io/apocalipse-download-manager/downloads/apocalipse-firefox-0.3.219.xpi) |
 
 ![Downloads](assets/screenshots/downloads.png)
 
