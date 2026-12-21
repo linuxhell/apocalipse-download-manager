@@ -29,3 +29,10 @@ footer{border-top:1px solid var(--line);padding:28px 20px;text-align:center;colo
 #consent{position:fixed;bottom:12px;left:12px;right:12px;max-width:640px;margin:auto;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;font-size:14px}
 #consent[hidden]{display:none}
 #consent button{margin:10px 8px 0 0;padding:7px 14px;border-radius:8px;border:1px solid var(--line);background:none;color:var(--text);cursor:pointer}
+.faq{max-width:700px;margin:auto}
+.faq details{border-bottom:1px solid var(--line)}
+.faq summary{cursor:pointer;font-weight:650;padding:16px 0}
+.faq summary::marker{color:var(--cyan)}
+.faq p{color:var(--mute);padding:0 0 18px}
+.faq summary:focus-visible{outline:2px solid var(--cyan);outline-offset:3px}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}

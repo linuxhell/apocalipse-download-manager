@@ -1,5 +1,7 @@
 # Apocalipse Download Manager
 
+[Site oficial e guia de instalação](https://linuxhell.github.io/apocalipse-download-manager/pt-br/)
+
 Versão 0.9.0: fila transacional em SQLite, Nibiru 0.3.0 com HTTP/3 automático, aprendizado de conexões, IOCP/io_uring quando disponíveis e retomada BLAKE3. QUIC Link ganha recuperação de caminhos e medições por interface. Veja [implementação, testes e limites](docs/UPGRADE-2026-11-27.md).
 
 [Português](README.md) · [English](README.en.md) · [简体中文](README.zh-CN.md)

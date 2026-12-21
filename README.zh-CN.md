@@ -1,5 +1,7 @@
 # Apocalipse Download Manager
 
+[官方网站与安装指南](https://linuxhell.github.io/apocalipse-download-manager/zh-cn/)
+
 0.9.0：SQLite 事务队列、Nibiru 0.3.0 的自动 HTTP/3、并发学习、可用时的 IOCP/io_uring 及 BLAKE3 续传校验。QUIC Link 新增路径恢复和接口测量。参见[实现、验证及限制](docs/UPGRADE-2026-11-27.md)。
 
 [Português](README.md) · [English](README.en.md) · [简体中文](README.zh-CN.md)

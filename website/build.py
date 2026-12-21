@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Generates the static pages (en, pt-BR, zh-CN). Run: python3 website/build.py"""
 import base64
+import xml.etree.ElementTree as ET
 import json
 import re
 import shutil
@@ -25,62 +26,80 @@ LANGS = [("en", "", "English"), ("pt-BR", "pt-br/", "Português (BR)"), ("zh-CN"
 T = {
 "en": dict(
  readme="README.en.md",
- title="Apocalipse Download Manager – Free download manager for Windows, Linux and macOS",
- desc="Free, open source, portable download manager with resumable multi-connection downloads, torrents, browser video capture and conversion.",
- h1="Download anything.<br>Resume with ease.", sub="Apocalipse Download Manager is a free, open source and portable download manager for Windows, Linux and macOS.",
+ title="Apocalipse Download Manager | Free portable download manager",
+ desc="Download Apocalipse for Windows, Linux or macOS. Resume interrupted transfers, select torrent files and save videos with Chrome, Edge or Firefox.",
+ h1="Manage downloads.<br>Resume interrupted transfers.", sub="Apocalipse Download Manager is free, open source and portable. Keep direct downloads, torrents and videos in one queue on Windows, Linux or macOS.",
  get="Download free", code="View source", shot="Apocalipse Download Manager download list",
  feat="Features", features=[
  ("Fast and resumable","HTTP/HTTPS with multiple connections, mirrors, automatic HTTP/3 and integrity checks."),
- ("Torrents and ED2K","Native torrents, magnet links and ED2K/Kad, with file selection and video preview."),
+ ("Torrents and ED2K","Open a torrent or magnet link, select the files you want and preview video while it downloads. ED2K/Kad is also supported."),
  ("Browser video capture","Extensions for Chrome, Edge and Firefox, with yt-dlp, HLS and FFmpeg support."),
  ("Media converter","Convert images, audio and video with FFmpeg without overwriting the original."),
- ("Apocalipse Link","Authenticated file transfers between your own computers."),
+ ("Apocalipse Link","Transfer files directly between your computers using authenticated connections with Apocalipse Link."),
  ("Your language","Interface in English, Brazilian Portuguese and Simplified Chinese, with several themes.")],
  down="Download", latest="App links point to the latest release on GitHub.", portable="Portable ZIP",
- ext="Browser extensions", start="Get started", steps=[
- "Download and extract the package for your system, then open the app. For the Linux AppImage, mark it as executable first.",
- "Install the browser extension. Chrome/Edge: extract the ZIP, enable developer mode and use <b>Load unpacked</b>. Firefox: open the XPI file.",
- "Open <b>Tools</b> in the app to install yt-dlp and FFmpeg."],
+ ext="Browser extensions", start="How to install Apocalipse", steps=[
+ "Choose the x64 package for your computer. Extract the ZIP or tar.gz before opening the app. On Linux, you can also download the AppImage and give it permission to run.",
+ "To send downloads from Chrome or Edge, extract the extension ZIP into a folder you will keep. Open <b>Extensions</b>, enable <b>Developer mode</b> and choose <b>Load unpacked</b>. Select the folder containing manifest.json.",
+ "In Firefox, open the signed XPI with Firefox and confirm installation. Keep the desktop app open while using the extension.",
+ "For video downloads, open <b>Tools</b> in Apocalipse and install or update yt-dlp and FFmpeg. Refresh any tabs that were open before you installed the extension."],
+ faq_title="Frequently asked questions", faq=[
+ ["Can I use Apocalipse without a browser extension?", "Yes. Paste a direct link into the desktop app to start a download. The extension adds controls to the browser and can send links to the app."],
+ ["Why does a download sometimes restart from the beginning?", "Resuming an HTTP download depends on whether the server accepts requests for part of the file. Keep the partial file in place and check that the link has not expired."],
+ ["How do I download a video with sound from an X profile?", "Open the desktop app and click Download on the video. If the extension asks for a link, choose Share → Copy link on that post. The post URL lets yt-dlp find separate audio and video tracks for FFmpeg to combine."],
+ ["Which Linux package should I choose?", "Use the AppImage if you prefer a single executable. Choose tar.gz if you want to unpack the application into a folder."]],
  sums="Verify your download (SHA256SUMS)", donate="Support the project", issues="Report a problem",
  consent="May we use Google Analytics cookies to count visits?", yes="Accept", no="Decline"),
 "pt-BR": dict(
  readme="README.md",
- title="Apocalipse Download Manager – Gerenciador de downloads grátis para Windows, Linux e macOS",
- desc="Gerenciador de downloads grátis, de código aberto e portátil, com retomada e várias conexões, torrents, captura de vídeo no navegador e conversão.",
- h1="Baixe de tudo.<br>Retome com facilidade.", sub="O Apocalipse Download Manager é um gerenciador de downloads grátis, de código aberto e portátil para Windows, Linux e macOS.",
+ title="Apocalipse Download Manager | Gerenciador de downloads grátis",
+ desc="Baixe o Apocalipse para Windows, Linux ou macOS. Retome downloads, selecione arquivos de torrents e baixe vídeos pelo Chrome, Edge ou Firefox.",
+ h1="Organize seus downloads.<br>Retome de onde parou.", sub="O Apocalipse Download Manager reúne arquivos, torrents e vídeos em uma só fila. É gratuito, portátil e de código aberto para Windows, Linux e macOS.",
  get="Baixar grátis", code="Ver código-fonte", shot="Lista de downloads do Apocalipse Download Manager",
  feat="Recursos", features=[
  ("Rápido e com retomada","HTTP/HTTPS com várias conexões, espelhos, HTTP/3 automático e verificação de integridade."),
- ("Torrents e ED2K","Torrents nativos, links magnet e ED2K/Kad, com seleção de arquivos e prévia de vídeo."),
+ ("Torrents e ED2K","Abra um torrent ou link magnet, escolha os arquivos e veja uma prévia do vídeo durante o download. O ADM também aceita ED2K/Kad."),
  ("Captura de vídeo","Extensões para Chrome, Edge e Firefox, com suporte a yt-dlp, HLS e FFmpeg."),
  ("Conversor de mídia","Converta imagens, áudio e vídeo com FFmpeg sem sobrescrever o original."),
- ("Apocalipse Link","Transferências autenticadas de arquivos entre os seus computadores."),
+ ("Apocalipse Link","Envie arquivos de um computador para outro usando uma conexão autenticada pelo Apocalipse Link."),
  ("No seu idioma","Interface em português do Brasil, inglês e chinês simplificado, com vários temas.")],
  down="Download", latest="Os links do aplicativo apontam para a versão mais recente no GitHub.", portable="ZIP portátil",
- ext="Extensões de navegador", start="Como começar", steps=[
- "Baixe e extraia o pacote do seu sistema e abra o aplicativo. No Linux, marque o AppImage como executável antes.",
- "Instale a extensão. Chrome/Edge: extraia o ZIP, ative o modo de desenvolvedor e use <b>Carregar sem compactação</b>. Firefox: abra o arquivo XPI.",
- "Abra <b>Ferramentas</b> no aplicativo para instalar o yt-dlp e o FFmpeg."],
+ ext="Extensões de navegador", start="Como instalar o Apocalipse", steps=[
+ "Escolha o pacote x64 do seu sistema. Extraia o ZIP ou tar.gz antes de abrir o aplicativo. No Linux, você também pode baixar o AppImage e dar permissão de execução ao arquivo.",
+ "Para enviar downloads pelo Chrome ou Edge, extraia o ZIP da extensão em uma pasta permanente. Abra <b>Extensões</b>, ative o <b>Modo do desenvolvedor</b> e clique em <b>Carregar sem compactação</b>. Selecione a pasta que contém o arquivo manifest.json.",
+ "No Firefox, abra o XPI assinado pela Mozilla e confirme a instalação. Mantenha o aplicativo aberto ao usar a extensão.",
+ "Para baixar vídeos, abra <b>Ferramentas</b> no Apocalipse e instale ou atualize o yt-dlp e o FFmpeg. Recarregue as abas que já estavam abertas antes de instalar a extensão."],
+ faq_title="Perguntas frequentes", faq=[
+ ["Posso usar o Apocalipse sem instalar a extensão?", "Sim. Cole um link direto no aplicativo para iniciar o download. A extensão acrescenta botões ao navegador e permite enviar links ao Apocalipse."],
+ ["Por que alguns downloads recomeçam do zero?", "A retomada de um download HTTP depende de o servidor aceitar pedidos de partes do arquivo. Mantenha o arquivo parcial na pasta original e confira se o link ainda é válido."],
+ ["Como baixar um vídeo com áudio no perfil do X?", "Com o Apocalipse aberto, clique em Baixar sobre o vídeo. Se a extensão pedir o endereço, escolha Compartilhar → Copiar link na publicação. Com esse link, o yt-dlp pode localizar as faixas de vídeo e áudio para o FFmpeg reuni-las no mesmo arquivo."],
+ ["Qual pacote devo baixar no Linux?", "Escolha o AppImage se preferir um único executável. Use o tar.gz se quiser extrair o aplicativo em uma pasta."]],
  sums="Verificar o download (SHA256SUMS)", donate="Apoiar o projeto", issues="Relatar um problema",
  consent="Podemos usar cookies do Google Analytics para contar as visitas?", yes="Aceitar", no="Recusar"),
 "zh-CN": dict(
  readme="README.zh-CN.md",
- title="Apocalipse Download Manager – 适用于 Windows、Linux 和 macOS 的免费下载管理器",
- desc="免费、开源、便携的下载管理器：多连接断点续传、种子下载、浏览器视频捕获和格式转换。",
- h1="想下就下<br>轻松续传", sub="Apocalipse Download Manager 是一款免费、开源、便携的下载管理器，支持 Windows、Linux 和 macOS。",
+ title="Apocalipse Download Manager | 免费开源下载管理器",
+ desc="下载适用于 Windows、Linux 和 macOS 的 Apocalipse。支持断点续传、选择种子文件，并可通过 Chrome、Edge 和 Firefox 扩展下载视频。",
+ h1="集中管理下载任务<br>从中断处继续下载", sub="Apocalipse Download Manager 是一款免费、开源的便携式下载管理器。您可以在 Windows、Linux 和 macOS 上通过同一个队列管理普通文件、种子和视频下载。",
  get="免费下载", code="查看源代码", shot="Apocalipse Download Manager 下载列表",
  feat="功能特点", features=[
  ("高速与断点续传","HTTP/HTTPS 多连接下载、镜像源、自动 HTTP/3 和完整性校验。"),
- ("种子与 ED2K","原生支持种子、磁力链接和 ED2K/Kad，可选择文件并预览视频。"),
+ ("种子与 ED2K","打开种子文件或磁力链接，选择需要的文件，在下载过程中预览视频。也支持 ED2K/Kad。"),
  ("浏览器视频捕获","提供 Chrome、Edge 和 Firefox 扩展，支持 yt-dlp、HLS 和 FFmpeg。"),
  ("媒体转换器","使用 FFmpeg 转换图片、音频和视频，不覆盖原文件。"),
- ("Apocalipse Link","在您自己的电脑之间进行经过身份验证的文件传输。"),
+ ("Apocalipse Link","通过 Apocalipse Link 验证连接，在自己的电脑之间传输文件。"),
  ("多语言界面","支持简体中文、英语和巴西葡萄牙语界面，并提供多种主题。")],
  down="下载", latest="应用下载链接指向 GitHub 上的最新版本。", portable="便携版 ZIP",
- ext="浏览器扩展", start="快速上手", steps=[
- "下载并解压适合您系统的安装包，然后打开应用。Linux AppImage 需先添加可执行权限。",
- "安装浏览器扩展。Chrome/Edge：解压 ZIP，开启开发者模式，点击<b>加载已解压的扩展程序</b>。Firefox：打开 XPI 文件。",
- "在应用中打开<b>工具</b>，安装 yt-dlp 和 FFmpeg。"],
+ ext="浏览器扩展", start="如何安装 Apocalipse", steps=[
+ "选择适合您系统的 x64 软件包。先解压 ZIP 或 tar.gz，再打开应用。Linux 用户也可以下载 AppImage 并授予文件执行权限。",
+ "如需在 Chrome 或 Edge 中使用扩展，请将扩展 ZIP 解压到长期保留的文件夹。在<b>扩展程序</b>页面开启<b>开发者模式</b>，点击<b>加载已解压的扩展程序</b>，然后选择包含 manifest.json 的文件夹。",
+ "使用 Firefox 打开经 Mozilla 签名的 XPI 文件并确认安装。使用扩展时请保持桌面应用运行。",
+ "如需下载视频，请在 Apocalipse 的<b>工具</b>中安装或更新 yt-dlp 和 FFmpeg。安装扩展后，请刷新之前打开的标签页。"],
+ faq_title="常见问题", faq=[
+ ["不安装浏览器扩展也能使用吗？", "可以。将直链粘贴到桌面应用中即可开始下载。安装扩展后，您还可以通过浏览器中的按钮将链接发送到应用。"],
+ ["为什么有些下载会从头开始？", "HTTP 断点续传需要服务器支持分段请求。请保留原文件夹中已下载的部分，并确认链接仍然有效。"],
+ ["如何在 X 个人主页上下载带声音的视频？", "打开 Apocalipse，点击视频上的下载按钮。如果扩展提示输入链接，请在对应帖子中选择分享 → 复制链接。yt-dlp 可以通过帖子链接查找独立的音轨和视频轨，再由 FFmpeg 合并为一个文件。"],
+ ["Linux 用户应选择哪个软件包？", "如果希望直接运行单个文件，请选择 AppImage。如果希望将应用解压到文件夹，请选择 tar.gz。"]],
  sums="校验下载文件 (SHA256SUMS)", donate="支持本项目", issues="反馈问题",
  consent="是否允许使用 Google Analytics Cookie 统计访问量？", yes="接受", no="拒绝"),
 }
@@ -141,11 +160,32 @@ def page(code, path, t):
     f = "apocalipse-download-manager-"
     cards = "".join(f'<div class="card"><h3>{a}</h3><p>{b}</p></div>' for a, b in t["features"])
     steps = "".join(f"<li>{s}</li>" for s in t["steps"])
+    faq = "".join(
+        f"<details><summary>{html.escape(question)}</summary><p>{html.escape(answer)}</p></details>"
+        for question, answer in t["faq"]
+    )
+    app = {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "@id": BASE + "#app",
+        "name": "Apocalipse Download Manager",
+        "url": BASE + path,
+        "description": t["desc"],
+        "applicationCategory": "UtilitiesApplication",
+        "operatingSystem": ["Windows", "Linux", "macOS"],
+        "inLanguage": [lang for lang, _, _ in LANGS],
+        "isAccessibleForFree": True,
+        "offers": {"@type": "Offer", "price": 0, "priceCurrency": "USD"},
+        "screenshot": BASE + "assets/screenshot.png",
+        "license": "https://www.gnu.org/licenses/gpl-3.0.html",
+    }
+    structured = json.dumps(app, ensure_ascii=False).replace("<", r"\u003c")
     donate = html.escape(DONATE_URL if DONATE_URL.startswith("https://") else f"{REPO}/blob/main/{t['readme']}")
     return f'''<!doctype html>
 <html lang="{code}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{t["title"]}</title><meta name="description" content="{t["desc"]}">{verify}
 <link rel="canonical" href="{BASE}{path}">{alts}
+<script type="application/ld+json">{structured}</script>
 <meta property="og:type" content="website"><meta property="og:title" content="{t["title"]}"><meta property="og:description" content="{t["desc"]}">
 <meta property="og:url" content="{BASE}{path}"><meta property="og:image" content="{BASE}assets/og.png"><meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="{up}assets/favicon.png"><link rel="stylesheet" href="{up}assets/style.css"></head><body>
@@ -162,7 +202,8 @@ def page(code, path, t):
 <div class="card" id="macos"><h3>macOS</h3><p>Intel (x64)</p>{btn(f+"macos-x64-portable.zip", t["portable"])}</div></div>
 <p class="small center">{t["latest"]} <a href="{DL}SHA256SUMS.txt">{t["sums"]}</a></p>
 <div class="center card" style="margin-top:20px"><h3>{t["ext"]}</h3>{ext("chrome","zip","Chrome")}{ext("edge","zip","Edge")}{ext("firefox","xpi","Firefox")}</div></section>
-<section><h2>{t["start"]}</h2><ol>{steps}</ol></section>
+<section id="install"><h2>{t["start"]}</h2><ol>{steps}</ol></section>
+<section class="faq" id="faq"><h2>{t["faq_title"]}</h2>{faq}</section>
 <section class="center"><h2>{t["donate"]}</h2><a class="btn" href="{donate}">PayPal</a></section>
 </div></main>
 <footer><a href="{REPO}">GitHub</a> · <a href="{REPO}/issues">{t["issues"]}</a> · <a href="{donate}">{t["donate"]}</a> · GPL-3.0-or-later</footer>
@@ -172,4 +213,18 @@ def page(code, path, t):
 for code, path, _ in LANGS:
     (ROOT / path).mkdir(exist_ok=True)
     (ROOT / path / "index.html").write_text(page(code, path, T[code]), encoding="utf-8")
-(ROOT / "sitemap.xml").write_text('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' + "".join(f"<url><loc>{BASE}{p}</loc></url>" for _, p, _ in LANGS) + "</urlset>\n")
+
+# Update a page's date only when its visible content changes, never on rebuild.
+LASTMOD = {"en": "2026-12-21", "pt-BR": "2026-12-21", "zh-CN": "2026-12-21"}
+XHTML = "http://www.w3.org/1999/xhtml"
+ET.register_namespace("xhtml", XHTML)
+sitemap = ET.Element("urlset", xmlns="http://www.sitemaps.org/schemas/sitemap/0.9")
+alternates = [(code, path) for code, path, _ in LANGS] + [("x-default", "")]
+for code, path, _ in LANGS:
+    url = ET.SubElement(sitemap, "url")
+    ET.SubElement(url, "loc").text = BASE + path
+    ET.SubElement(url, "lastmod").text = LASTMOD[code]
+    for lang, target in alternates:
+        ET.SubElement(url, f"{{{XHTML}}}link", rel="alternate", hreflang=lang, href=BASE + target)
+ET.indent(sitemap)
+ET.ElementTree(sitemap).write(ROOT / "sitemap.xml", encoding="utf-8", xml_declaration=True)
