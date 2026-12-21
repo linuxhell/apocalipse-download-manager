@@ -10,7 +10,7 @@ const ui = path.join(root,'apps/desktop/ui');
 const out = path.join(root,'test-results/ui-layout');
 const app = fs.readFileSync(path.join(ui,'app.js'),'utf8');
 const catalogs = app.slice(0,app.indexOf('let locale ='));
-const renderer = app.slice(app.indexOf('function renderDownloads('),app.indexOf('function updateSelectionControls('));
+const renderer = app.slice(app.indexOf('function renderDownloads('),app.indexOf('function translate('));
 const helpers = app.slice(app.indexOf('function stateName('),app.indexOf('function updateSpeeds('));
 assert.ok(renderer.includes('createTransferParts('));
 fs.mkdirSync(out,{recursive:true});
@@ -32,7 +32,10 @@ const visibleDownloads=()=>downloads;
 const isTorrent=task=>task.source.startsWith('magnet:');
 const youtubeThumbnailFallback=()=>null;
 const loadPreviewThumbnail=image=>{image.src='data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=';};
-const updateSelectionControls=()=>{};
+window.progressTick=()=>{
+  downloads=downloads.map((task,i)=>i===0 ? {...task,received:task.received+1,download_speed:1000000}:task);
+  renderDownloads();
+};
 const invoke=async name=>name==='get_transfer_parts'?{available:true,parts_count:8,completed_count:3,cells:Array.from({length:8},(_,i)=>({start:i*500,end:(i+1)*500,confirmed:i<3?500:0}))}:false;
 window.__TAURI__={core:{invoke}};
 ${helpers}
@@ -64,6 +67,33 @@ let browser, page;
   await page.addScriptTag({path:path.join(ui,'theme-settings.js')});
   await page.evaluate(()=>document.fonts.ready);
   const themes=await page.evaluate(()=>ADM_THEMES.palettes.map(p=>p.id));
+  // Force a queue update between pointerdown and pointerup, like a busy bridge.
+  await page.evaluate(theme=>window.layoutScenario(theme,'pt-BR','downloads',false,false),themes[0]);
+  const firstRow=page.locator('.download-row').first();
+  const checkbox=firstRow.locator('.task-select');
+  const parts=firstRow.locator('.task-parts');
+  const clickAcrossProgress=async target=>{
+    await target.scrollIntoViewIfNeeded();
+    const rect=await target.boundingBox();
+    await page.mouse.move(rect.x+rect.width/2,rect.y+rect.height/2);
+    await page.mouse.down();
+    await page.evaluate(()=>{ for(let i=0;i<50;i++) window.progressTick(); });
+    await page.mouse.up();
+  };
+  await clickAcrossProgress(checkbox);
+  assert.equal(await checkbox.isChecked(),true);
+  assert.equal(await page.locator('#manage-list').isEnabled(),true);
+  await clickAcrossProgress(parts.locator('summary'));
+  await parts.locator('.parts-map').waitFor({timeout:3000});
+  await page.evaluate(()=>window.progressTick());
+  assert.equal(await checkbox.isChecked(),true);
+  assert.equal(await parts.evaluate(node=>node.open),true);
+  assert.equal(await firstRow.locator('.task-progress').getAttribute('aria-valuenow'),String((2541/4000)*100));
+  await clickAcrossProgress(parts.locator('summary'));
+  assert.equal(await parts.evaluate(node=>node.open),false);
+  await clickAcrossProgress(checkbox);
+  assert.equal(await checkbox.isChecked(),false);
+  assert.equal(await page.locator('#manage-list').isEnabled(),false);
   const report=[];
   for (const theme of themes) for (const language of ['en','pt-BR','zh-CN']) for (const width of [980,1280]) for (const category of ['downloads','torrents','recordings']) {
     await page.setViewportSize({width,height:620});

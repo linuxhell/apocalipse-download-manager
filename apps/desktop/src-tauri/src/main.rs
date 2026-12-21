@@ -8819,6 +8819,19 @@ async fn get_transfer_parts(
         .find(|task| task.id == id)
         .cloned()
         .ok_or_else(|| "unknown_download".to_owned())?;
+    // Browser transfers append in order. Only the writer knows the prefix
+    // actually written; the generic queue percentage is not a block map.
+    {
+        let uploads = state
+            .blob_uploads
+            .lock()
+            .map_err(|error| error.to_string())?;
+        if let Some(upload) = uploads.values().find(|upload| upload.task_id == id) {
+            if let Some(total) = upload.total {
+                return Ok(transfer_parts::browser_prefix(total, upload.received));
+            }
+        }
+    }
     tauri::async_runtime::spawn_blocking(move || transfer_parts::snapshot(&task))
         .await
         .map_err(|e| e.to_string())
@@ -14439,15 +14452,8 @@ fn append_blob_chunk(app: &tauri::AppHandle, request: BlobChunk) -> Result<(), S
         task.progress_percent = total.map(|total| received as f64 * 100.0 / total as f64);
         task.download_speed = Some(download_speed);
     });
-    let _ = app.emit(
-        "blob-upload-progress",
-        serde_json::json!({
-            "taskId": task_id,
-            "received": received,
-            "total": total,
-            "downloadSpeed": download_speed,
-        }),
-    );
+    // The UI reads the same queue every 250 ms. A separate event per
+    // network chunk floods the webview and interrupts pointer gestures.
     Ok(())
 }
 
@@ -14610,20 +14616,23 @@ fn handle_bridge_connection(app: &tauri::AppHandle, mut stream: TcpStream) {
     if let Ok(mut seen) = state.bridge_last_seen.lock() {
         *seen = Some(Instant::now());
     }
-    diagnostic_log(
-        &state,
-        "DEBUG",
-        "bridge.request",
-        &format!(
-            "request={} origin={}",
-            first
-                .split_whitespace()
-                .take(2)
-                .collect::<Vec<_>>()
-                .join(" "),
-            origin.unwrap_or("none")
-        ),
-    );
+    // Do not serialize two diagnostic records per browser data block.
+    if !first.starts_with("POST /v1/blob/chunk ") && !first.starts_with("POST /v1/blob/status ") {
+        diagnostic_log(
+            &state,
+            "DEBUG",
+            "bridge.request",
+            &format!(
+                "request={} origin={}",
+                first
+                    .split_whitespace()
+                    .take(2)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                origin.unwrap_or("none")
+            ),
+        );
+    }
     if first.starts_with("GET /v1/health ") {
         diagnostic_log(
             &state,
@@ -15546,6 +15555,18 @@ async fn remove_downloads(
             }
         }
         save_queue(&state, &queue)?;
+    }
+    // Blob writers are not in workers. Detach selected uploads before
+    // cleanup so later chunks cannot keep writing to a removed task.
+    {
+        let mut uploads = state
+            .blob_uploads
+            .lock()
+            .map_err(|error| error.to_string())?;
+        uploads.retain(|_, upload| !ids.contains(&upload.task_id));
+    }
+    if let Ok(mut stops) = state.recording_stops.lock() {
+        stops.retain(|id| !ids.contains(id));
     }
     let mut cancelled_active = false;
     if let Ok(mut workers) = state.workers.lock() {

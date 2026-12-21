@@ -962,12 +962,24 @@ function renderDownloads(force = false) {
     tasks: visible,
   });
   if (!force && signature === lastDownloadRenderSignature) return;
-  lastDownloadRenderSignature = signature;
   const previousScrollTop = list.scrollTop;
   const expandedTaskIds = new Set([...list.querySelectorAll(".task-details[open]")].map(node => node.closest(".download-row").dataset.taskId));
-  list.replaceChildren();
+  // A click requires the same DOM target on pointerdown and pointerup.
+  // Reuse rows when only counters change, even while a neighbouring task finishes.
+  const existing = new Map([...list.children].map(row => [row.dataset.taskId, row]));
   list.hidden = visible.length === 0;
-  for (const task of visible) {
+  for (const [index, task] of visible.entries()) {
+    const prior = existing.get(task.id);
+    existing.delete(task.id);
+    const finalizing = isDownloadFinalizing(task, isTorrent(task));
+    const { received, total, progress_percent, download_speed, upload_speed,
+      torrent_eta, torrent_seeders, torrent_leechers, torrent_web_seeds, ...fixed } = task;
+    const rowKey = JSON.stringify([locale, activePage, activeFilter, historyQuery, finalizing, fixed]);
+    if (!force && prior?.renderKey === rowKey) {
+      prior.updateProgress(task);
+      if (prior !== list.children[index]) list.insertBefore(prior, list.children[index] || null);
+      continue;
+    }
     const row = document.createElement("article");
     row.className = "download-row";
     row.dataset.taskId = task.id;
@@ -1071,49 +1083,10 @@ function renderDownloads(force = false) {
     info.append(titleLine);
     const progress = document.createElement("div");
     progress.className = "task-progress";
-    const finalizing = isDownloadFinalizing(task, isTorrent(task));
     const bar = document.createElement("i");
-    const hasReportedPercent = task.progress_percent !== null
-      && task.progress_percent !== undefined
-      && Number.isFinite(Number(task.progress_percent));
-    const reportedPercent = hasReportedPercent ? Number(task.progress_percent) : 0;
-    const percent = hasReportedPercent
-      ? Math.min(100, Math.max(0, reportedPercent))
-      : task.total
-        ? Math.min(100, (task.received / task.total) * 100)
-        : 0;
-    bar.style.width = `${percent}%`;
-    progress.setAttribute("role", "progressbar");
-    progress.setAttribute("aria-label", task.display_title || String(task.destination));
-    progress.setAttribute("aria-valuemin", "0");
-    progress.setAttribute("aria-valuemax", "100");
-    progress.setAttribute("aria-valuenow", String(percent));
-    if (finalizing) progress.setAttribute("aria-valuetext", t("finalizing"));
     const details = document.createElement("small");
-    const speed = speedSamples.get(task.id)?.speed || 0;
-    const uploadSpeed = task.state === "downloading" ? Number(task.upload_speed) || 0 : 0;
-    const progressText = hasReportedPercent && !task.total
-      ? `${percent.toFixed(1)}%`
-      : task.total
-      ? `${formatBytes(task.received)} / ${formatBytes(task.total)} · ${percent.toFixed(1)}%`
-      : formatBytes(task.received);
-    const webSeedStats = task.torrent_web_seeds ? ` · +${task.torrent_web_seeds} ${t("webMirror")}` : "";
-    const torrentStats = task.torrent_seeders !== null && task.torrent_seeders !== undefined
-      ? ` · S:${task.torrent_seeders} L:${task.torrent_leechers || 0}${task.torrent_eta ? ` · ETA ${task.torrent_eta}` : ""}${webSeedStats}` : "";
-    details.textContent = `${progressText}${torrentStats}`;
-    details.title = details.textContent;
     const rates = document.createElement("span");
     rates.className = "task-transfer-rates";
-    if (task.state === "downloading") {
-      const down = document.createElement("span");
-      down.textContent = `↓ ${formatBytes(speed)}/s`;
-      rates.append(down);
-      if (isTorrent(task) || uploadSpeed > 0) {
-        const up = document.createElement("span");
-        up.textContent = `↑ ${formatBytes(uploadSpeed)}/s`;
-        rates.append(up);
-      }
-    }
     progress.append(bar);
     info.append(progress, details, rates);
     const resumeCapability = document.createElement("strong");
@@ -1270,9 +1243,16 @@ function renderDownloads(force = false) {
     const previewButton = actions.lastElementChild;
     previewButton.classList.add("task-preview-action");
     previewButton.disabled = true;
-    invoke("can_preview_download", { id: task.id }).then((available) => {
-      if (previewButton.isConnected) previewButton.disabled = available !== true;
-    }).catch(() => {});
+    let previewCheckedAt = -Infinity;
+    let previewPending = false;
+    function checkPreview() {
+      if (previewPending || performance.now() - previewCheckedAt < 2000) return;
+      previewCheckedAt = performance.now();
+      previewPending = true;
+      invoke("can_preview_download", { id: task.id }).then((available) => {
+        if (previewButton.isConnected) previewButton.disabled = available !== true;
+      }).catch(() => {}).finally(() => { previewPending = false; });
+    }
     if (["queued", "inspecting", "downloading", "paused"].includes(key)) {
       const bandwidth = document.createElement("button");
       bandwidth.className = "task-action";
@@ -1332,19 +1312,75 @@ function renderDownloads(force = false) {
     row.append(createTransferParts(task, { invoke, language: locale, formatBytes }));
     const scenicDetails = document.createElement("div");
     scenicDetails.className = "task-scenic-details";
+    const eta = document.createElement("span");
+    const etaValue = document.createElement("b");
+    eta.textContent = t("taskEta");
+    eta.append(etaValue);
     const detailValues = [[t("taskDestination"), task.destination.replace(/[\\/][^\\/]*$/, "")],
       [t("taskEngine"), task.engine || ""],
-      [t("taskConnectionsLabel"), task.connections_override || ""],
-      [t("taskEta"), task.torrent_eta || (speed > 0 && task.total > task.received ? `${Math.ceil((task.total - task.received) / speed)} s` : "")]];
+      [t("taskConnectionsLabel"), task.connections_override || ""]];
     for (const [label, value] of detailValues) {
       if (!value) continue;
       const entry = document.createElement("span"); entry.textContent = label;
       const text = document.createElement("b"); text.textContent = String(value);
       entry.append(text); scenicDetails.append(entry);
     }
-    if (scenicDetails.childElementCount) detailsBody.append(scenicDetails);
-    list.append(row);
+    scenicDetails.append(eta);
+    detailsBody.append(scenicDetails);
+    row.renderKey = rowKey;
+    row.updateProgress = (task) => {
+      const hasReportedPercent = task.progress_percent !== null
+        && task.progress_percent !== undefined
+        && Number.isFinite(Number(task.progress_percent));
+      const reportedPercent = hasReportedPercent ? Number(task.progress_percent) : 0;
+      const percent = hasReportedPercent
+        ? Math.min(100, Math.max(0, reportedPercent))
+        : task.total
+          ? Math.min(100, (task.received / task.total) * 100)
+          : 0;
+      bar.style.width = `${percent}%`;
+      progress.setAttribute("role", "progressbar");
+      progress.setAttribute("aria-label", task.display_title || String(task.destination));
+      progress.setAttribute("aria-valuemin", "0");
+      progress.setAttribute("aria-valuemax", "100");
+      progress.setAttribute("aria-valuenow", String(percent));
+      if (finalizing) progress.setAttribute("aria-valuetext", t("finalizing"));
+      const speed = speedSamples.get(task.id)?.speed || 0;
+      const uploadSpeed = task.state === "downloading" ? Number(task.upload_speed) || 0 : 0;
+      const progressText = hasReportedPercent && !task.total
+        ? `${percent.toFixed(1)}%`
+        : task.total
+        ? `${formatBytes(task.received)} / ${formatBytes(task.total)} · ${percent.toFixed(1)}%`
+        : formatBytes(task.received);
+      const webSeedStats = task.torrent_web_seeds ? ` · +${task.torrent_web_seeds} ${t("webMirror")}` : "";
+      const torrentStats = task.torrent_seeders !== null && task.torrent_seeders !== undefined
+        ? ` · S:${task.torrent_seeders} L:${task.torrent_leechers || 0}${task.torrent_eta ? ` · ETA ${task.torrent_eta}` : ""}${webSeedStats}` : "";
+      details.textContent = `${progressText}${torrentStats}`;
+      details.title = details.textContent;
+      rates.replaceChildren();
+      if (task.state === "downloading") {
+        const down = document.createElement("span");
+        down.textContent = `↓ ${formatBytes(speed)}/s`;
+        rates.append(down);
+        if (isTorrent(task) || uploadSpeed > 0) {
+          const up = document.createElement("span");
+          up.textContent = `↑ ${formatBytes(uploadSpeed)}/s`;
+          rates.append(up);
+        }
+      }
+      const remaining = task.torrent_eta || (speed > 0 && task.total > task.received
+        ? `${Math.ceil((task.total - task.received) / speed)} s` : "");
+      eta.hidden = !remaining;
+      etaValue.textContent = remaining;
+      select.checked = selectedIds.has(task.id);
+      checkPreview();
+    };
+    row.updateProgress(task);
+    if (prior) prior.replaceWith(row);
+    if (row !== list.children[index]) list.insertBefore(row, list.children[index] || null);
   }
+  for (const obsolete of existing.values()) obsolete.remove();
+  lastDownloadRenderSignature = signature;
   list.scrollTop = previousScrollTop;
   document.querySelector(".metrics article:nth-child(4) strong").textContent =
     downloads.filter((task) => task.state === "queued").length;
@@ -1356,11 +1392,11 @@ function renderDownloads(force = false) {
   if (bandwidthCurrent) bandwidthCurrent.textContent = `${formatBytes(overallSpeed)}/s`;
   document.querySelector(".metrics article:nth-child(2) strong").textContent =
     `${formatBytes(overallUploadSpeed)}/s`;
-  document.body.dataset.hasSelection = selectedIds.size ? "true" : "false";
   updateSelectionControls();
 }
 
 function updateSelectionControls() {
+  document.body.dataset.hasSelection = selectedIds.size ? "true" : "false";
   const visible = visibleDownloads();
   const selectAll = document.querySelector("#select-all");
   selectAll.disabled = visible.length === 0;
@@ -1663,7 +1699,7 @@ function updateLogEditorControls() {
   document.querySelector("#open-log-external").disabled = !configured;
 }
 document.querySelector("#download-list").addEventListener("pointerdown", (event) => {
-  if (event.target.closest?.(".task-select")) selectionPointerActive = true;
+  if (event.target.closest?.(".download-row")) selectionPointerActive = true;
 });
 const finishSelectionPointer = () => setTimeout(() => {
   if (!selectionPointerActive) return;
@@ -1672,6 +1708,7 @@ const finishSelectionPointer = () => setTimeout(() => {
 }, 0);
 window.addEventListener("pointerup", finishSelectionPointer);
 window.addEventListener("pointercancel", finishSelectionPointer);
+window.addEventListener("blur", finishSelectionPointer);
 async function refreshToolStatuses() {
   const button = document.querySelector("#check-tools");
   if (button) button.disabled = true;
@@ -3123,20 +3160,8 @@ async function consumeBridgeDownload() {
 }
 setInterval(consumeBridgeDownload, 400);
 window.__TAURI__?.event?.listen?.("bridge-download-ready", consumeBridgeDownload).catch(error => reportUiError("main", "consumeBridgeDownload", error));
-window.__TAURI__?.event?.listen?.("blob-upload-progress", (event) => {
-  const progress = event.payload || {};
-  const task = downloads.find((item) => item.id === progress.taskId);
-  if (!task) {
-    refreshDownloads();
-    return;
-  }
-  task.received = Number(progress.received) || 0;
-  task.total = progress.total ?? task.total;
-  task.download_speed = Number(progress.downloadSpeed) || 0;
-  if (task.total) task.progress_percent = task.received * 100 / task.total;
-  updateSpeeds(downloads);
-  renderDownloads(true);
-}).catch(error => reportUiError("main", "consumeBridgeDownload", error));
+// Blob bytes are already committed to the queue by append_blob_chunk.
+// Use the same 250 ms snapshot as other downloads instead of repainting per chunk.
 window.__TAURI__?.event?.listen?.("media-preview-error", (event) => {
   const prefix = locale === "pt-BR" ? "Falha na pr\u00e9-visualiza\u00e7\u00e3o. Consulte Logs para os detalhes."
     : locale === "zh-CN" ? "\u9884\u89c8\u5931\u8d25\u3002\u8bf7\u67e5\u770b\u65e5\u5fd7\u3002" : "Preview failed. See Logs for details.";

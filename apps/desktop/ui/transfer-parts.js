@@ -5,6 +5,11 @@
     "pt-BR": { title: "Partes do arquivo", loading: "Lendo blocos confirmados…", complete: "Confirmado", partial: "Parcialmente confirmado", pending: "Sem confirmação", unavailable: "Este motor ainda não informou o mapa de blocos. O progresso geral não identifica a posição dos bytes.", recording_completed: "Gravação encerrada. Este é um arquivo sequencial único.", sequential: "Gravação contínua. O tamanho final é desconhecido; não há partes paralelas do arquivo para exibir.", torrent_unavailable: "Este motor de torrent não expõe a posição das peças. Não é possível deduzir o mapa pela porcentagem total.", unknown_total: "Aguardando o tamanho do arquivo e um mapa de blocos confirmado.", summary: "{done} de {count} partes confirmadas", hint: "Registro do motor · agrupado por posição dos bytes · pode haver atraso na atualização", range: "{start}–{end}: {done} confirmado", error: "Não foi possível ler o mapa de blocos. O download continua normalmente." },
     "zh-CN": { title: "文件分块", loading: "正在读取已确认的数据块…", complete: "已确认", partial: "部分确认", pending: "未确认", unavailable: "此引擎尚未提供分块位置。总进度无法确定字节在文件中的位置。", recording_completed: "录制已结束，这是一个顺序写入的文件。", sequential: "连续录制，最终大小未知，没有可显示的并行文件分块。", torrent_unavailable: "此种子引擎未提供分片位置，无法根据总百分比推断分片图。", unknown_total: "正在等待文件大小及已确认的分块图。", summary: "已确认 {done} / {count} 个分块", hint: "引擎检查点 · 按字节位置分组 · 更新可能稍有延迟", range: "{start}–{end}：已确认 {done}", error: "无法读取分块图，下载将正常继续。" },
   };
+  const browserCopy = {
+    en: ["Browser transfer · {written} of {total} written", "One sequential stream grouped by byte position."],
+    "pt-BR": ["Transferência pelo navegador · {written} de {total} gravados", "Um fluxo sequencial dividido por posição no arquivo."],
+    "zh-CN": ["浏览器传输 · 已写入 {written}，共 {total}", "按文件中的字节位置显示单个顺序数据流。"],
+  };
   const expanded = new Set();
   const snapshots = new Map();
   const pending = new Set();
@@ -32,7 +37,11 @@
         return;
       }
       const label = document.createElement("span");
-      label.textContent = text(t.summary, { done: data.completed_count, count: data.parts_count });
+      const sequential = data.reason === "browser_prefix";
+      const [prefix, caption] = browserCopy[language] || browserCopy.en;
+      label.textContent = sequential
+        ? text(prefix, { written: formatBytes(data.cells.reduce((sum, cell) => sum + cell.confirmed, 0)), total: formatBytes(data.total) })
+        : text(t.summary, { done: data.completed_count, count: data.parts_count });
       const map = document.createElement("div");
       map.className = "parts-map";
       map.setAttribute("role", "img");
@@ -57,7 +66,7 @@
       }
       const hint = document.createElement("small");
       hint.className = "parts-caption";
-      hint.textContent = t.hint;
+      hint.textContent = sequential ? caption : t.hint;
       body.append(label, map, legend, hint);
     }
     async function refresh() {

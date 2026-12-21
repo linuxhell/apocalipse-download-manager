@@ -134,6 +134,33 @@ fn aggregate(total: u64, block: u64, done: &[bool]) -> Option<PartsSnapshot> {
     })
 }
 
+/// One append-only stream, not a set of inferred parallel connections.
+pub fn browser_prefix(total: u64, written: u64) -> PartsSnapshot {
+    if total == 0 || written > total {
+        return PartsSnapshot::unavailable("unknown_total", total);
+    }
+    let width = total.div_ceil(MAP_CELLS as u64);
+    let cells = (0..total.div_ceil(width))
+        .map(|index| {
+            let start = index * width;
+            let end = start.saturating_add(width).min(total);
+            PartCell {
+                start,
+                end,
+                confirmed: written.min(end).saturating_sub(start),
+            }
+        })
+        .collect();
+    PartsSnapshot {
+        available: true,
+        reason: "browser_prefix",
+        total,
+        parts_count: 1,
+        completed_count: usize::from(written == total),
+        cells,
+    }
+}
+
 pub fn snapshot(task: &DownloadTask) -> PartsSnapshot {
     let total = task.total.unwrap_or(0);
     let source = task.source.to_ascii_lowercase();
@@ -247,6 +274,18 @@ pub fn snapshot(task: &DownloadTask) -> PartsSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browser_map_counts_only_written_bytes() {
+        let map = browser_prefix(1000, 19);
+        assert_eq!(map.cells.len(), 125);
+        assert_eq!(map.cells[2].confirmed, 3);
+        assert_eq!(map.cells[3].confirmed, 0);
+        assert_eq!(map.completed_count, 0);
+        assert_eq!(browser_prefix(7, 7).completed_count, 1);
+        assert!(!browser_prefix(7, 8).available);
+        assert!(!browser_prefix(0, 0).available);
+    }
 
     #[test]
     fn bitmap_preserves_holes_and_last_short_block() {
