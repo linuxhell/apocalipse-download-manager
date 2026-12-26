@@ -7,6 +7,7 @@ mod file_conversion;
 
 mod diagnostics;
 mod ed2k_ui;
+mod hls_refusal;
 mod legacy_engine;
 mod nibiru_artifacts;
 mod prepared_preview;
@@ -7931,6 +7932,23 @@ async fn run_external_download(
                 let mut text =
                     String::from_utf8_lossy(&output.await.unwrap_or_default()).into_owned();
                 text.push_str(&String::from_utf8_lossy(&errors.await.unwrap_or_default()));
+                if kind == DownloadKind::Hls && status.as_ref().is_ok_and(|s| !s.success()) {
+                    if let Some(refused) = hls_refusal::refused_status(&text) {
+                        let request = hls_refusal::Request::from_command(command.as_std());
+                        let check_app = app.clone();
+                        let source = task.source.clone();
+                        tokio::spawn(async move {
+                            for line in hls_refusal::explain(&source, &request).await {
+                                diagnostic_log(
+                                    &check_app.state::<AppState>(),
+                                    "WARN",
+                                    "hls.refusal_details",
+                                    &format!("task={id} engine_status={refused} {line}"),
+                                );
+                            }
+                        });
+                    }
+                }
                 status
                     .map_err(|error| error.to_string())
                     .and_then(|status| {
