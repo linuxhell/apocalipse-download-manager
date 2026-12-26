@@ -40,3 +40,15 @@ test("a video in another site's iframe is requested with the player's address", 
   assert.match(app, /pendingReferer = request\.playerUrl \|\| request\.pageUrl/);
   assert.match(main, /referer: request\.player_url\.or\(request\.page_url\)/);
 });
+
+test("Firefox packages load the same background scripts as the Chromium worker", () => {
+  const worker = fs.readFileSync(path.join(__dirname, "../browser-extension/background.js"), "utf8");
+  const imported = [...worker.matchAll(/importScripts\(([^)]*)\)/g)]
+    .flatMap((call) => [...call[1].matchAll(/["']([^"']+)["']/g)].map((name) => name[1]));
+  assert.ok(imported.length >= 4);
+  for (const workflow of ["ci.yml", "release.yml"]) {
+    const text = fs.readFileSync(path.join(__dirname, "../.github/workflows", workflow), "utf8");
+    const list = text.match(/manifest\["background"\] = \{"scripts": \[([^\]]*)\]/)[1];
+    for (const name of imported) assert.ok(list.includes(`"${name}"`), `${workflow}: ${name}`);
+  }
+});
