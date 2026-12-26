@@ -17,7 +17,7 @@ Free, portable download manager for Windows, Linux and macOS x64.
 | macOS x64 | [Portable ZIP](https://github.com/linuxhell/apocalipse-download-manager/releases/latest/download/apocalipse-download-manager-macos-x64-portable.zip) |
 | Chrome | [0.3.220 ZIP](https://linuxhell.github.io/apocalipse-download-manager/downloads/apocalipse-chrome-0.3.220.zip) |
 | Edge | [0.3.220 ZIP](https://linuxhell.github.io/apocalipse-download-manager/downloads/apocalipse-edge-0.3.220.zip) |
-| Firefox | [0.3.219 XPI](https://linuxhell.github.io/apocalipse-download-manager/downloads/apocalipse-firefox-0.3.219.xpi) |
+| Firefox | [0.3.220 XPI](https://linuxhell.github.io/apocalipse-download-manager/downloads/apocalipse-firefox-0.3.220.xpi) |
 
 ![Downloads](assets/screenshots/downloads.png)
 

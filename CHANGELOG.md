@@ -1,5 +1,11 @@
 # Apocalipse Download Manager 0.8.22 — Chrome/Edge/Firefox 0.3.217
 
+## 0.9.9 — 2026-12-26
+
+- O botão "Visualizar" abre vídeos MP4 e HLS que ainda estão baixando e acende assim que eles podem ser assistidos.
+- O painel "Partes do arquivo" volta a ler o registro do motor Nibiru Xtreme; um caminho de motor inexistente volta para o motor do pacote.
+- O diagnóstico registra a resposta do servidor quando os trechos de um vídeo HLS são recusados. Extensões Chrome, Edge e Firefox 0.3.220.
+
 ## 0.9.8 — 2026-12-26
 
 - Motor Nibiru Xtreme 0.3.5: pedidos de parte que dão tempo esgotado ou perdem a conexão são repetidos, e as partes já verificadas são mantidas em vez de recomeçar o download do zero.
