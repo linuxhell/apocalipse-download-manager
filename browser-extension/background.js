@@ -256,7 +256,7 @@ if (chrome.webRequest?.onResponseStarted) {
       capturedMedia ? "accepted_by_capture_filter" : mediaResponse ? "host_not_in_capture_filter" : "not_classified_as_media");
     if (hlsResponse) {
       const url = /\.m3u8(?:$|[?#])/i.test(details.url) ? details.url : details.url.split("#")[0] + "#adm.m3u8";
-      recentHlsManifests.push({ tabId: details.tabId, frameId: details.frameId, url, capturedAt: Date.now() });
+      recentHlsManifests.push({ tabId: details.tabId, frameId: details.frameId, url, initiator: details.initiator || details.originUrl || null, capturedAt: Date.now() });
       recentHlsManifests.splice(0, Math.max(0, recentHlsManifests.length - 100));
     }
     if (capturedMedia) {
@@ -687,6 +687,19 @@ async function sourcePageUrl(sender) {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   return tab?.url || null;
 }
+
+// A video inside an iframe of another site is served to that player, so its
+// server checks the player's address. Browsers send only the origin across sites.
+const embeddedPlayerUrl = (sender, item, pageUrl) => {
+  const captured = recentHlsManifests.findLast?.((entry) => entry.url === item?.url)?.initiator;
+  for (const candidate of [captured, Number(sender?.frameId) > 0 ? sender.url : null, item?.playerPageUrl]) {
+    try {
+      const frame = new URL(candidate);
+      if (/^https?:$/.test(frame.protocol)) return frame.origin === new URL(pageUrl).origin ? null : `${frame.origin}/`;
+    } catch {}
+  }
+  return null;
+};
 
 const fileNameFromPath = (path) => String(path || "").split(/[\\/]/).pop() || null;
 const compactDownloadTitle = (value) => String(value || "").replace(/\s+/g, " ").trim();
@@ -1247,6 +1260,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
         audioUrl: item.audioUrl || null,
         fileName: mediaDownloadFileName(item),
         pageUrl,
+        playerUrl: embeddedPlayerUrl(sender, item, pageUrl),
         title: item.title || null,
         thumbnail,
         mediaKind: item.kind || null,
@@ -1295,6 +1309,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
             audioUrl: item.audioUrl || null,
             fileName: mediaDownloadFileName(item),
             pageUrl,
+            playerUrl: embeddedPlayerUrl(sender, item, pageUrl),
             title: item.title || null,
             thumbnail,
             mediaKind: item.kind || null,

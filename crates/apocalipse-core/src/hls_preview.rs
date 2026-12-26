@@ -8,6 +8,7 @@
 //! playlist. Any player that plays HLS from a URL (VLC, mpv, PotPlayer) can then
 //! start at the first segment while the rest keeps downloading; the playlist is
 //! closed with `#EXT-X-ENDLIST` once the download ends.
+use crate::file_preview::{self, FileSource};
 use anyhow::{bail, Context, Result};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -531,9 +532,17 @@ fn parse_ffprobe(json: &[u8]) -> Option<SegmentInfo> {
     })
 }
 
+struct FileEntry {
+    task: String,
+    extension: String,
+    source: FileSource,
+    last_access: Instant,
+}
+
 /// Local server shared by every preview session.
 pub struct Server {
     port: u16,
+    files: Mutex<HashMap<String, FileEntry>>,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     by_task: Mutex<HashMap<String, String>>,
 }
@@ -554,6 +563,7 @@ impl Server {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let server = Arc::new(Server {
             port: listener.local_addr()?.port(),
+            files: Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()),
             by_task: Mutex::new(HashMap::new()),
         });
@@ -630,6 +640,50 @@ impl Server {
         ))
     }
 
+    /// Serves a single file (MP4 and similar) that is still being filled in.
+    /// Returns the URL to open.
+    pub async fn open_file(
+        &self,
+        task: &str,
+        extension: &str,
+        source: FileSource,
+    ) -> Result<String> {
+        let probe = source.clone();
+        let name = extension.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let view = probe().context("hls_preview_no_segment_yet")?;
+            file_preview::check_start(&view, &name)
+        })
+        .await??;
+        let mut files = self.files.lock().unwrap();
+        files.retain(|_, entry| entry.last_access.elapsed() < IDLE_WHILE_RUNNING);
+        let token = match files.iter().find(|(_, entry)| entry.task == task) {
+            Some((token, _)) => token.clone(),
+            None => uuid::Uuid::new_v4().simple().to_string(),
+        };
+        files.insert(
+            token.clone(),
+            FileEntry {
+                task: task.to_owned(),
+                extension: extension.to_owned(),
+                source,
+                last_access: Instant::now(),
+            },
+        );
+        Ok(format!(
+            "http://127.0.0.1:{}/{token}/video.{extension}",
+            self.port
+        ))
+    }
+
+    fn file_source(&self, path: &str) -> Option<(FileSource, String)> {
+        let (token, _) = path.trim_start_matches('/').split_once('/')?;
+        let mut files = self.files.lock().unwrap();
+        let entry = files.get_mut(token)?;
+        entry.last_access = Instant::now();
+        Some((entry.source.clone(), entry.extension.clone()))
+    }
+
     /// Called when the task's engine stops, before its workspace is removed.
     pub fn finish(&self, task: &str) {
         let token = self.by_task.lock().unwrap().get(task).cloned();
@@ -686,6 +740,23 @@ impl Server {
         let method = parts.next().unwrap_or_default().to_owned();
         let target = parts.next().unwrap_or_default().to_owned();
         let path = target.split('?').next().unwrap_or_default();
+        if method == "GET" || method == "HEAD" {
+            if let Some((source, extension)) = self.file_source(path) {
+                let range = head.lines().skip(1).find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("range")
+                        .then(|| value.trim().to_owned())
+                });
+                return file_preview::serve(
+                    stream,
+                    source,
+                    &extension,
+                    range.as_deref(),
+                    method == "HEAD",
+                )
+                .await;
+            }
+        }
         let response = if method == "GET" || method == "HEAD" {
             self.route(path).await
         } else {

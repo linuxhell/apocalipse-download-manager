@@ -3,7 +3,11 @@
 use apocalipse_core::{chunk_directory, partial_path, DownloadState, DownloadTask};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{fs, io::Read, path::Path};
+use std::{
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+};
 
 const MAX_JOURNAL_BYTES: u64 = 1 << 20;
 const MAX_PARTS: u64 = 2_000_000;
@@ -161,6 +165,54 @@ pub fn browser_prefix(total: u64, written: u64) -> PartsSnapshot {
     }
 }
 
+/// Which blocks of an unfinished Xtreme download are already on disk.
+pub struct XtremeBlocks {
+    pub part: PathBuf,
+    pub block: u64,
+    pub done: Vec<bool>,
+}
+
+fn xtreme_part_path(task: &DownloadTask) -> PathBuf {
+    let mut part = task.destination.as_os_str().to_owned();
+    part.push(".nibiru-http.part");
+    PathBuf::from(part)
+}
+
+fn xtreme_journal_path(task: &DownloadTask) -> PathBuf {
+    let mut path = xtreme_part_path(task).into_os_string();
+    path.push(".json");
+    PathBuf::from(path)
+}
+
+/// Reads the engine's journal; `None` unless it belongs to this task and file.
+pub fn xtreme_blocks(task: &DownloadTask) -> Option<XtremeBlocks> {
+    let total = task.total.filter(|total| *total > 0)?;
+    let part = xtreme_part_path(task);
+    let journal = read_journal::<XtremeJournal>(&xtreme_journal_path(task))?;
+    let origin = url::Url::parse(&task.source).ok().map(|mut url| {
+        url.set_query(None);
+        url.set_fragment(None);
+        format!("{:x}", Sha256::digest(url.as_str().as_bytes()))
+    })?;
+    // Version 2 only adds block hashes, which this read-only view does not need.
+    let valid = matches!(journal.version, 1 | 2)
+        && journal.total == total
+        && journal.block > 0
+        && total.div_ceil(journal.block) <= MAX_PARTS
+        && origin == journal.origin
+        && (journal.etag.is_some() || journal.modified.is_some())
+        && fs::metadata(&part).ok()?.len() == total;
+    if !valid {
+        return None;
+    }
+    let done = decode_blocks(&journal.done, total.div_ceil(journal.block) as usize)?;
+    Some(XtremeBlocks {
+        part,
+        block: journal.block,
+        done,
+    })
+}
+
 pub fn snapshot(task: &DownloadTask) -> PartsSnapshot {
     let total = task.total.unwrap_or(0);
     let source = task.source.to_ascii_lowercase();
@@ -200,38 +252,17 @@ pub fn snapshot(task: &DownloadTask) -> PartsSnapshot {
     ) {
         return PartsSnapshot::unavailable("unavailable", total);
     }
-    let mut part = task.destination.as_os_str().to_owned();
-    part.push(".nibiru-http.part");
-    let mut path = part.clone();
-    path.push(".json");
-    if let Some(journal) = read_journal::<XtremeJournal>(Path::new(&path)) {
-        let origin = url::Url::parse(&task.source).ok().map(|mut url| {
-            url.set_query(None);
-            url.set_fragment(None);
-            format!("{:x}", Sha256::digest(url.as_str().as_bytes()))
-        });
-        if journal.version == 1
-            && journal.total == total
-            && journal.block > 0
-            && total.div_ceil(journal.block) <= MAX_PARTS
-            && origin.as_deref() == Some(journal.origin.as_str())
-            && (journal.etag.is_some() || journal.modified.is_some())
-            && fs::metadata(Path::new(&part))
-                .ok()
-                .is_some_and(|m| m.len() == total)
-        {
-            if let Some(done) = decode_blocks(&journal.done, total.div_ceil(journal.block) as usize)
-            {
-                if let Some(snapshot) = aggregate(total, journal.block, &done) {
-                    if snapshot
-                        .cells
-                        .iter()
-                        .map(|cell| cell.confirmed)
-                        .sum::<u64>()
-                        <= task.received
-                    {
-                        return snapshot;
-                    }
+    if xtreme_journal_path(task).exists() {
+        if let Some(blocks) = xtreme_blocks(task) {
+            if let Some(snapshot) = aggregate(total, blocks.block, &blocks.done) {
+                if snapshot
+                    .cells
+                    .iter()
+                    .map(|cell| cell.confirmed)
+                    .sum::<u64>()
+                    <= task.received
+                {
+                    return snapshot;
                 }
             }
         }
@@ -347,6 +378,16 @@ mod tests {
         let mut record = serde_json::json!({"version":1,"total":25,"block":10,"origin":origin,"done":"05","etag":"v1","modified":null});
         fs::write(&path, record.to_string()).unwrap();
         assert_eq!(snapshot(&task).completed_count, 2);
+        // The current engine writes version 2, which adds block hashes.
+        record["version"] = serde_json::json!(2);
+        record["hashes"] = serde_json::json!({"0":"aa","2":"bb"});
+        fs::write(&path, record.to_string()).unwrap();
+        assert_eq!(snapshot(&task).completed_count, 2);
+        assert_eq!(xtreme_blocks(&task).unwrap().done, [true, false, true]);
+        record["version"] = serde_json::json!(3);
+        fs::write(&path, record.to_string()).unwrap();
+        assert!(!snapshot(&task).available);
+        record["version"] = serde_json::json!(2);
         record["origin"] = serde_json::json!("another-resource");
         fs::write(&path, record.to_string()).unwrap();
         assert!(!snapshot(&task).available);

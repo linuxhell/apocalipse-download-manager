@@ -4207,6 +4207,10 @@ struct BridgeDownload {
     audio_url: Option<String>,
     file_name: Option<String>,
     page_url: Option<String>,
+    /// Site of the embedded player (an iframe on another site) that asked for
+    /// the media. Its server expects this Referer, not the outer page's.
+    #[serde(default)]
+    player_url: Option<String>,
     #[serde(default)]
     title: Option<String>,
     #[serde(default)]
@@ -4936,6 +4940,7 @@ fn handle_link_connection<S: Read + Write>(
                         audio_url: None,
                         file_name: None,
                         page_url: None,
+                        player_url: None,
                         title: None,
                         thumbnail: None,
                         media_kind: None,
@@ -10303,25 +10308,109 @@ fn ffprobe_beside(ffmpeg: &Path) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(name))
 }
 
+/// What a single-file download has on disk right now, for the local preview.
+fn partial_file_view(task: &DownloadTask) -> Option<apocalipse_core::file_preview::FileView> {
+    use apocalipse_core::file_preview::FileView;
+    if matches!(task.state, DownloadState::Failed { .. }) {
+        return None;
+    }
+    let total = task.total.filter(|total| *total > 0)?;
+    if let Some(blocks) = transfer_parts::xtreme_blocks(task) {
+        return Some(FileView {
+            path: Some(blocks.part),
+            total,
+            block: blocks.block,
+            done: blocks.done,
+        });
+    }
+    // The engine removes its journal and renames the part when it is complete.
+    let published = fs::metadata(&task.destination).is_ok_and(|file| file.len() == total);
+    Some(FileView {
+        path: published.then(|| task.destination.clone()),
+        total,
+        block: total,
+        done: vec![published],
+    })
+}
+
 #[tauri::command]
 async fn can_preview_download(state: State<'_, AppState>, id: DownloadId) -> Result<bool, String> {
-    let destination = {
+    let task = {
         let queue = state.queue.lock().map_err(|error| error.to_string())?;
         queue
             .iter()
             .find(|task| task.id == id)
             .ok_or("download_not_found")?
-            .destination
             .clone()
     };
     let workspace = hls_preview_workspace(&state, id);
     tauri::async_runtime::spawn_blocking(move || {
-        previewable_task_media(&destination).is_some()
+        previewable_task_media(&task.destination).is_some()
             || workspace
                 .is_some_and(|workspace| apocalipse_core::hls_preview::available(&workspace))
+            || (is_previewable_video_path(&task.destination)
+                && transfer_parts::xtreme_blocks(&task)
+                    .is_some_and(|blocks| blocks.done.first() == Some(&true)))
     })
     .await
     .map_err(|error| error.to_string())
+}
+
+/// Plays a single-file download (MP4 and similar) while its parts arrive.
+async fn preview_file_in_progress(
+    app: &tauri::AppHandle,
+    id: DownloadId,
+    player: Option<PathBuf>,
+) -> Result<Option<()>, String> {
+    let state = app.state::<AppState>();
+    let task = {
+        let queue = state.queue.lock().map_err(|error| error.to_string())?;
+        queue.iter().find(|task| task.id == id).cloned()
+    };
+    let Some(task) = task.filter(|task| is_previewable_video_path(&task.destination)) else {
+        return Ok(None);
+    };
+    let extension = task
+        .destination
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("mp4")
+        .to_ascii_lowercase();
+    let known = tauri::async_runtime::spawn_blocking(move || transfer_parts::xtreme_blocks(&task))
+        .await
+        .map_err(|error| error.to_string())?;
+    if known.is_none() {
+        return Ok(None);
+    }
+    let source_app = app.clone();
+    let source: apocalipse_core::file_preview::FileSource = Arc::new(move || {
+        let state = source_app.state::<AppState>();
+        let task = state
+            .queue
+            .lock()
+            .ok()?
+            .iter()
+            .find(|task| task.id == id)
+            .cloned()?;
+        partial_file_view(&task)
+    });
+    let server = apocalipse_core::hls_preview::Server::get()
+        .await
+        .map_err(|error| error.to_string())?;
+    let result = match server.open_file(&id.to_string(), &extension, source).await {
+        Ok(url) => launch_media_target(player, std::ffi::OsStr::new(&url)),
+        Err(error) => Err(error.to_string()),
+    };
+    diagnostic_log(
+        &state,
+        if result.is_ok() { "INFO" } else { "WARN" },
+        "file.preview_in_progress",
+        &format!(
+            "task={id} extension={extension} result={}",
+            result.as_ref().err().map_or("opened", String::as_str)
+        ),
+    );
+    result.map(Some)
 }
 
 /// Plays an HLS download while it is still downloading: the finished segments
@@ -10349,7 +10438,10 @@ async fn preview_hls_in_progress(
         .parent()
         .map(Path::to_path_buf)
         .ok_or("invalid_workspace")?;
-    if apocalipse_core::hls_preview::Server::running().is_none() {
+    static STALE_REMOVED: std::sync::Once = std::sync::Once::new();
+    let mut first_preview = false;
+    STALE_REMOVED.call_once(|| first_preview = true);
+    if first_preview {
         // Caches of an earlier run: no session of this process uses them.
         let stale = root.clone();
         let _ = tauri::async_runtime::spawn_blocking(move || {
@@ -10410,7 +10502,11 @@ async fn preview_hls_in_progress(
 }
 
 #[tauri::command]
-async fn preview_torrent(state: State<'_, AppState>, id: DownloadId) -> Result<(), String> {
+async fn preview_torrent(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: DownloadId,
+) -> Result<(), String> {
     let (root, player) = {
         let queue = state.queue.lock().map_err(|error| error.to_string())?;
         let task = queue
@@ -10427,10 +10523,14 @@ async fn preview_torrent(state: State<'_, AppState>, id: DownloadId) -> Result<(
     let video = match media {
         Some(video) => video,
         None => {
-            return match preview_hls_in_progress(&state, id, player).await? {
-                Some(()) => Ok(()),
-                None => Err("media_not_available".to_owned()),
-            };
+            if preview_hls_in_progress(&state, id, player.clone())
+                .await?
+                .is_some()
+                || preview_file_in_progress(&app, id, player).await?.is_some()
+            {
+                return Ok(());
+            }
+            return Err("media_not_available".to_owned());
         }
     };
     let player =
@@ -14097,9 +14197,10 @@ fn queue_from_bridge(
         "INFO",
         "bridge.download",
         &format!(
-            "url={} page_url={} method={} media_kind={} companion_audio={} thumbnail={} expected_size={} user_agent={} cookie_count={} cookie_names={} cookie_bytes={}",
+            "url={} page_url={} player_url={} method={} media_kind={} companion_audio={} thumbnail={} expected_size={} user_agent={} cookie_count={} cookie_names={} cookie_bytes={}",
             redact_url(&request.url),
             request.page_url.as_deref().map_or_else(|| "none".to_owned(), redact_url),
+            request.player_url.as_deref().map_or_else(|| "none".to_owned(), redact_url),
             request.request_method.as_deref().unwrap_or("GET"),
             request.media_kind.as_deref().unwrap_or("none"),
             request.audio_url.is_some(),
@@ -14130,7 +14231,7 @@ fn queue_from_bridge(
     if request.start_immediately {
         let context = DownloadContext {
             trace_id: request.trace_id.clone(),
-            referer: request.page_url,
+            referer: request.player_url.or(request.page_url),
             known_duration: request.duration,
             is_live: false,
             title: request.title,
@@ -14395,6 +14496,7 @@ fn queue_associated_source(app: &tauri::AppHandle, source: String) -> Result<(),
             audio_url: None,
             file_name: None,
             page_url: None,
+            player_url: None,
             title: None,
             thumbnail: None,
             media_kind: None,
@@ -15096,6 +15198,7 @@ fn forward_to_running_instance(source: &str, token: &str) -> bool {
         audio_url: None,
         file_name: None,
         page_url: None,
+        player_url: None,
         title: None,
         thumbnail: None,
         media_kind: None,

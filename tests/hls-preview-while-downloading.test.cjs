@@ -15,11 +15,28 @@ test("HLS segments stay until ADM publishes the file, so a preview can link the 
 
 test("the Preview button also works for an HLS download in progress", () => {
   assert.match(main, /hls_preview::available\(&workspace\)/);
-  assert.match(main, /preview_hls_in_progress\(&state, id, player\)/);
+  assert.match(main, /preview_hls_in_progress\(&state, id, player\.clone\(\)\)/);
 });
 
 test("preview problems are explained in the user's language", () => {
-  for (const key of ["hlsPreviewNotPlayable", "hlsPreviewNoSegmentYet"]) {
+  for (const key of ["hlsPreviewNotPlayable", "hlsPreviewNoSegmentYet", "hlsPreviewIndexNotReady"]) {
     assert.equal((app.match(new RegExp(`${key}: "`, "g")) || []).length, 3, key);
   }
+});
+
+test("a video in another site's iframe is requested with the player's address", () => {
+  const source = fs.readFileSync(path.join(__dirname, "../browser-extension/background.js"), "utf8");
+  const start = source.indexOf("const embeddedPlayerUrl = ");
+  const body = source.slice(start, source.indexOf("const fileNameFromPath = "));
+  const make = (manifests) => new Function("recentHlsManifests", `${body}; return embeddedPlayerUrl;`)(manifests);
+  const page = "https://voirdrama.to/drama/x/";
+  const frame = { frameId: 4, url: "https://voembed.net/embed-1.html" };
+  const item = { url: "https://cdn.example/index.m3u8" };
+  assert.equal(make([])(frame, item, page), "https://voembed.net/");
+  assert.equal(make([])({ frameId: 0, url: page }, item, page), null);
+  assert.equal(make([])({ frameId: 2, url: "https://voirdrama.to/player" }, item, page), null);
+  assert.equal(make([])({ frameId: 2, url: "about:srcdoc" }, item, page), null);
+  assert.equal(make([{ url: item.url, initiator: "https://voembed.net" }])({}, item, page), "https://voembed.net/");
+  assert.match(app, /pendingReferer = request\.playerUrl \|\| request\.pageUrl/);
+  assert.match(main, /referer: request\.player_url\.or\(request\.page_url\)/);
 });

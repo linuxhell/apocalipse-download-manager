@@ -93,3 +93,71 @@ async fn mpeg_ts_preview_plays_everything() {
 async fn fmp4_preview_plays_everything() {
     play_while_downloading("fmp4", Some("_init.mp4")).await;
 }
+
+/// Parts arrive out of order and the partial file is renamed at the end, as the
+/// engine does; the player must still get the exact file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_with_holes_is_served_byte_for_byte() {
+    use apocalipse_core::file_preview::{FileSource, FileView};
+    use std::{
+        io::{Seek, SeekFrom, Write},
+        sync::{Arc, Mutex},
+    };
+    const BLOCK: usize = 64 * 1024;
+    let original: Vec<u8> = (0..BLOCK * 9 + 777).map(|i| (i * 31 % 251) as u8).collect();
+    let root = tempfile::tempdir().unwrap();
+    let part = root.path().join("video.webm.part");
+    let published = root.path().join("video.webm");
+    fs::File::create(&part)
+        .unwrap()
+        .set_len(original.len() as u64)
+        .unwrap();
+    let state = Arc::new(Mutex::new(FileView {
+        path: Some(part.clone()),
+        total: original.len() as u64,
+        block: BLOCK as u64,
+        done: vec![false; 10],
+    }));
+    let write = |index: usize| {
+        let mut file = fs::OpenOptions::new().write(true).open(&part).unwrap();
+        file.seek(SeekFrom::Start((index * BLOCK) as u64)).unwrap();
+        let end = ((index + 1) * BLOCK).min(original.len());
+        file.write_all(&original[index * BLOCK..end]).unwrap();
+        state.lock().unwrap().done[index] = true;
+    };
+    let shared = state.clone();
+    let source: FileSource = Arc::new(move || Some(shared.lock().unwrap().clone()));
+    let server = Server::get().await.unwrap();
+    assert!(server
+        .open_file("file", "webm", source.clone())
+        .await
+        .is_err());
+    write(0);
+    let url = server.open_file("file", "webm", source).await.unwrap();
+    let whole = tokio::spawn({
+        let url = url.clone();
+        async move { reqwest::get(url).await.unwrap().bytes().await.unwrap() }
+    });
+    let tail = tokio::spawn({
+        let url = url.clone();
+        async move {
+            let response = reqwest::Client::new()
+                .get(url)
+                .header("Range", "bytes=589000-")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 206);
+            response.bytes().await.unwrap()
+        }
+    });
+    for index in [5, 9, 1, 8, 3, 2, 7, 4, 6] {
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        write(index);
+    }
+    state.lock().unwrap().path = None;
+    fs::rename(&part, &published).unwrap();
+    state.lock().unwrap().path = Some(published);
+    assert!(whole.await.unwrap() == original);
+    assert!(tail.await.unwrap() == original[589000..]);
+}

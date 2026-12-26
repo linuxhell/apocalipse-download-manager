@@ -78,6 +78,7 @@ const catalogs = {
     openFolder: "Open folder", taskDetails: "Details",
     preview: "Preview",
     hlsPreviewNotPlayable: "This stream cannot be played before it finishes (it is protected or encrypted). Wait for the download to complete.",
+    hlsPreviewIndexNotReady: "This file keeps its index at the end, so it can only be played once that part arrives. Try again later.",
     hlsPreviewNoSegmentYet: "The first part of the video has not arrived yet. Try again in a few seconds.",
     stopRecording: "Stop and save",
     recordingActive: "Recording",
@@ -296,6 +297,7 @@ const catalogs = {
     openFolder: "Abrir pasta", taskDetails: "Detalhes",
     preview: "Visualizar",
     hlsPreviewNotPlayable: "Este vídeo não pode ser assistido antes de terminar (ele é protegido ou criptografado). Aguarde o download concluir.",
+    hlsPreviewIndexNotReady: "Este arquivo guarda o índice no final e só pode ser assistido quando essa parte chegar. Tente de novo mais tarde.",
     hlsPreviewNoSegmentYet: "A primeira parte do vídeo ainda não chegou. Tente de novo em alguns segundos.",
     stopRecording: "Parar e salvar",
     recordingActive: "Gravando",
@@ -514,6 +516,7 @@ const catalogs = {
     openFolder: "打开文件夹", taskDetails: "详情",
     preview: "预览",
     hlsPreviewNotPlayable: "此视频在下载完成前无法播放（受保护或已加密）。请等待下载完成。",
+    hlsPreviewIndexNotReady: "此文件的索引位于末尾，需等该部分下载完成后才能播放。请稍后再试。",
     hlsPreviewNoSegmentYet: "视频的第一部分尚未下载完成。请几秒后再试。",
     stopRecording: "停止并保存",
     recordingActive: "正在录制",
@@ -1157,7 +1160,8 @@ function renderDownloads(force = false) {
         } catch (error) {
           const text = String(error);
           if (command === "preview_torrent" && /hls_preview_not_playable/.test(text)) window.alert(t("hlsPreviewNotPlayable"));
-          else if (command === "preview_torrent" && /hls_preview_no_segment_yet/.test(text)) window.alert(t("hlsPreviewNoSegmentYet"));
+          else if (command === "preview_torrent" && /hls_preview_index_not_ready/.test(text)) window.alert(t("hlsPreviewIndexNotReady"));
+          else if (command === "preview_torrent" && /hls_preview_no_segment_yet|media_not_available/.test(text)) window.alert(t("hlsPreviewNoSegmentYet"));
           reportUiError("main", "renderDownloads", error);
         } finally {
           busyIds.delete(task.id);
@@ -3119,7 +3123,7 @@ async function consumeBridgeDownload() {
     lastClipboardLink = request.url;
     pendingBrowserAssistedPath = null;
     pendingDiagnosticTrace = request.traceId || null;
-    pendingReferer = request.pageUrl || null;
+    pendingReferer = request.playerUrl || request.pageUrl || null;
     pendingDuration = Number.isFinite(request.duration) ? request.duration : null;
     pendingIsLive = false;
     pendingTitle = request.title || null;
