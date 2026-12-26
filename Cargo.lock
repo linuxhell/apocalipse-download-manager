@@ -134,7 +134,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "apocalipse-cli"
-version = "0.9.7"
+version = "0.9.8"
 dependencies = [
  "anyhow",
  "apocalipse-core",
@@ -144,7 +144,7 @@ dependencies = [
 
 [[package]]
 name = "apocalipse-core"
-version = "0.9.7"
+version = "0.9.8"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -171,7 +171,7 @@ dependencies = [
 
 [[package]]
 name = "apocalipse-desktop"
-version = "0.9.7"
+version = "0.9.8"
 dependencies = [
  "anyhow",
  "apocalipse-core",
@@ -3853,15 +3853,15 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 [[package]]
 name = "nibiru-platform"
 version = "0.1.0"
-source = "git+https://github.com/linuxhell/nibiru-xtreme?rev=91e6d27981ce909831cb6f3881d8bd08e24ccc27#91e6d27981ce909831cb6f3881d8bd08e24ccc27"
+source = "git+https://github.com/linuxhell/nibiru-xtreme?rev=b867b52b7d94608b12bdd4b01bcb55d7ccf51401#b867b52b7d94608b12bdd4b01bcb55d7ccf51401"
 dependencies = [
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "nibiru-xtreme"
-version = "0.3.4"
-source = "git+https://github.com/linuxhell/nibiru-xtreme?rev=91e6d27981ce909831cb6f3881d8bd08e24ccc27#91e6d27981ce909831cb6f3881d8bd08e24ccc27"
+version = "0.3.5"
+source = "git+https://github.com/linuxhell/nibiru-xtreme?rev=b867b52b7d94608b12bdd4b01bcb55d7ccf51401#b867b52b7d94608b12bdd4b01bcb55d7ccf51401"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
