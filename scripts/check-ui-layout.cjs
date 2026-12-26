@@ -36,7 +36,9 @@ window.progressTick=()=>{
   downloads=downloads.map((task,i)=>i===0 ? {...task,received:task.received+1,download_speed:1000000}:task);
   renderDownloads();
 };
-const invoke=async name=>name==='get_transfer_parts'?{available:true,parts_count:8,completed_count:3,cells:Array.from({length:8},(_,i)=>({start:i*500,end:(i+1)*500,confirmed:i<3?500:0}))}:false;
+const invoke=async name=>name==='get_transfer_parts'?{available:true,parts_count:8,completed_count:3,cells:Array.from({length:8},(_,i)=>({start:i*500,end:(i+1)*500,confirmed:i<3?500:0}))}:name==='can_preview_download'?window.previewReady===true:(name==='preview_torrent'&&(window.previewOpened=(window.previewOpened||0)+1),false);
+const refreshDownloads=async()=>renderDownloads();
+const reportUiError=()=>{};
 window.__TAURI__={core:{invoke}};
 ${helpers}
 ${renderer}
@@ -70,6 +72,21 @@ let browser, page;
   // Force a queue update between pointerdown and pointerup, like a busy bridge.
   await page.evaluate(theme=>window.layoutScenario(theme,'pt-BR','downloads',false,false),themes[0]);
   const firstRow=page.locator('.download-row').first();
+  // The file becomes playable while no counter moves: the button must light up.
+  const preview=firstRow.locator('.task-preview-action');
+  await page.waitForTimeout(50);
+  assert.equal(await preview.isDisabled(),true);
+  await preview.dispatchEvent('pointerdown',{button:0});
+  assert.equal(await page.evaluate(()=>window.previewOpened||0),0,'a dark Preview button must not act');
+  await page.evaluate(()=>{window.previewReady=true;refreshPreviewButtons();});
+  await page.waitForTimeout(50);
+  assert.equal(await preview.isDisabled(),false,'Preview must light up without a progress change');
+  await page.evaluate(()=>{downloads=downloads.map((d,i)=>i?d:{...d,resume_supported:false});renderDownloads();});
+  assert.equal(await preview.isDisabled(),false,'a rebuilt row must keep Preview lit');
+  await preview.click();
+  await page.waitForTimeout(50);
+  assert.equal(await page.evaluate(()=>window.previewOpened),1);
+  await page.evaluate(()=>{downloads=downloads.map((d,i)=>i?d:{...d,resume_supported:true});renderDownloads();});
   const checkbox=firstRow.locator('.task-select');
   const parts=firstRow.locator('.task-parts');
   const clickAcrossProgress=async target=>{

@@ -1169,7 +1169,8 @@ function renderDownloads(force = false) {
         }
       };
       button.onpointerdown = (event) => {
-        if (event.button !== 0) return;
+        // Chromium still delivers pointer events to disabled buttons.
+        if (event.button !== 0 || button.disabled) return;
         event.preventDefault();
         execute();
       };
@@ -1255,17 +1256,22 @@ function renderDownloads(force = false) {
     addAction(t("preview"), "preview_torrent");
     const previewButton = actions.lastElementChild;
     previewButton.classList.add("task-preview-action");
-    previewButton.disabled = true;
-    let previewCheckedAt = -Infinity;
+    // A rebuilt row keeps the known state instead of going dark until the reply.
+    previewButton.disabled = prior?.querySelector(".task-preview-action")?.disabled ?? true;
     let previewPending = false;
+    // Availability depends on files on disk, not on what this row shows, so it
+    // is also polled while the counters stand still (see refreshPreviewButtons).
     function checkPreview() {
-      if (previewPending || performance.now() - previewCheckedAt < 2000) return;
-      previewCheckedAt = performance.now();
+      if (previewPending) return;
       previewPending = true;
       invoke("can_preview_download", { id: task.id }).then((available) => {
-        if (previewButton.isConnected) previewButton.disabled = available !== true;
+        if (!busyIds.has(task.id)) previewButton.disabled = available !== true;
       }).catch(() => {}).finally(() => { previewPending = false; });
     }
+    // Once playable, a download stays playable; finishing rebuilds the row.
+    row.checkPreview = () => {
+      if (previewButton.disabled && ["downloading", "paused", "verifying"].includes(key)) checkPreview();
+    };
     if (["queued", "inspecting", "downloading", "paused"].includes(key)) {
       const bandwidth = document.createElement("button");
       bandwidth.className = "task-action";
@@ -1386,9 +1392,9 @@ function renderDownloads(force = false) {
       eta.hidden = !remaining;
       etaValue.textContent = remaining;
       select.checked = selectedIds.has(task.id);
-      checkPreview();
     };
     row.updateProgress(task);
+    checkPreview();
     if (prior) prior.replaceWith(row);
     if (row !== list.children[index]) list.insertBefore(row, list.children[index] || null);
   }
@@ -1419,6 +1425,11 @@ function updateSelectionControls() {
     visible.some((task) => selectedIds.has(task.id)) && !selectAll.checked;
   document.querySelector("#manage-list").disabled = selectedIds.size === 0;
   document.querySelector("#redownload-selected").disabled = selectedIds.size === 0;
+}
+
+function refreshPreviewButtons() {
+  if (document.hidden) return;
+  for (const row of document.querySelectorAll("#download-list > .download-row")) row.checkPreview?.();
 }
 
 function translate() {
@@ -3003,6 +3014,7 @@ document.querySelector("#enqueue").onclick = async () => {
 translate();
 refreshDownloads();
 setInterval(refreshDownloads, 250);
+setInterval(refreshPreviewButtons, 1500);
 setInterval(async () => {
   if (localStorage.getItem("apocalipse.schedule.enabled") !== "true") return;
   const now = new Date();
