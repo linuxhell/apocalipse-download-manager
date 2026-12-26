@@ -16147,9 +16147,19 @@ fn main() {
             let log_path = app_data.join("logs").join("apocalipse.log");
             let mut initial_settings =
                 load_settings(&settings_path).map_err(std::io::Error::other)?;
+            let xtreme_dir = app_data.join("tools").join("nibiru-xtreme");
+            // A saved path can point to an old folder or a removed file: go back
+            // to the engine shipped with this package instead of failing.
+            if initial_settings
+                .xtreme_path
+                .as_ref()
+                .is_some_and(|path| !path.is_file())
+                && xtreme_dir.join(engine_executable_name("")).is_file()
+            {
+                initial_settings.xtreme_path = None;
+            }
             if initial_settings.xtreme_path.is_none() {
                 // The portable package includes the native transfer engine.
-                let xtreme_dir = app_data.join("tools").join("nibiru-xtreme");
                 fs::create_dir_all(&xtreme_dir)?;
                 let executable = std::env::current_exe()?;
                 if appimage_portable::running_image_data(&executable).is_some() {
