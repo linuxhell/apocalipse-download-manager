@@ -7847,7 +7847,9 @@ async fn run_external_download(
                 }
                 command.args([
                     "--check-segments-count=true",
-                    "--del-after-done=true",
+                    // ADM removes the whole workspace after publishing the file; keeping the
+                    // segments until then lets a running preview link the last ones.
+                    "--del-after-done=false",
                     "--write-meta-json=false",
                     "--no-log=true",
                     "--no-ansi-color=true",
@@ -7909,6 +7911,9 @@ async fn run_external_download(
                         terminate_process_tree(&mut child).await;
                         let _ = output.await;
                         let _ = errors.await;
+                        if let Some(server) = apocalipse_core::hls_preview::Server::running() {
+                            server.finish(&id.to_string());
+                        }
                         if let Some(workspace) = media_work_directory.as_deref() {
                             for name in ["browser-cookies.txt", "yt-dlp-credentials.txt"] {
                                 let _ = fs::remove_file(workspace.join(name));
@@ -8009,6 +8014,9 @@ async fn run_external_download(
         }
         break attempt;
     };
+    if let Some(server) = apocalipse_core::hls_preview::Server::running() {
+        server.finish(&id.to_string());
+    }
     if result.is_ok() {
         if let Some(work_directory) = media_work_directory.as_deref() {
             result =
@@ -10272,6 +10280,29 @@ fn previewable_task_media(root: &Path) -> Option<PathBuf> {
     media.metadata().ok().filter(|m| m.len() > 0).map(|_| media)
 }
 
+fn hls_preview_workspace(state: &AppState, id: DownloadId) -> Option<PathBuf> {
+    Some(
+        state
+            .queue_path
+            .parent()?
+            .join("media-work")
+            .join(id.to_string()),
+    )
+}
+
+fn ffprobe_beside(ffmpeg: &Path) -> PathBuf {
+    let name = if cfg!(windows) {
+        "ffprobe.exe"
+    } else {
+        "ffprobe"
+    };
+    ffmpeg
+        .parent()
+        .map(|parent| parent.join(name))
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| PathBuf::from(name))
+}
+
 #[tauri::command]
 async fn can_preview_download(state: State<'_, AppState>, id: DownloadId) -> Result<bool, String> {
     let destination = {
@@ -10283,13 +10314,103 @@ async fn can_preview_download(state: State<'_, AppState>, id: DownloadId) -> Res
             .destination
             .clone()
     };
-    tauri::async_runtime::spawn_blocking(move || previewable_task_media(&destination).is_some())
+    let workspace = hls_preview_workspace(&state, id);
+    tauri::async_runtime::spawn_blocking(move || {
+        previewable_task_media(&destination).is_some()
+            || workspace
+                .is_some_and(|workspace| apocalipse_core::hls_preview::available(&workspace))
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
+
+/// Plays an HLS download while it is still downloading: the finished segments
+/// are served on 127.0.0.1 as a growing playlist that the player keeps reading.
+async fn preview_hls_in_progress(
+    state: &AppState,
+    id: DownloadId,
+    player: Option<PathBuf>,
+) -> Result<Option<()>, String> {
+    let Some(workspace) = hls_preview_workspace(state, id) else {
+        return Ok(None);
+    };
+    let has_session = apocalipse_core::hls_preview::Server::running()
+        .is_some_and(|server| server.has_session(&id.to_string()));
+    let probe_workspace = workspace.clone();
+    let available = tauri::async_runtime::spawn_blocking(move || {
+        apocalipse_core::hls_preview::available(&probe_workspace)
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    if !available && !has_session {
+        return Ok(None);
+    }
+    let root = workspace
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or("invalid_workspace")?;
+    if apocalipse_core::hls_preview::Server::running().is_none() {
+        // Caches of an earlier run: no session of this process uses them.
+        let stale = root.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            apocalipse_core::hls_preview::remove_stale_caches(&stale)
+        })
+        .await;
+    }
+    let ffmpeg = state
+        .settings
+        .lock()
+        .map(|settings| configured_tool(&settings.ffmpeg_path, "ffmpeg"))
+        .map_err(|error| error.to_string())?;
+    let server = apocalipse_core::hls_preview::Server::get()
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    let url = match server
+        .open(
+            &id.to_string(),
+            workspace,
+            root.join(format!("{id}-preview")),
+            apocalipse_core::hls_preview::ffprobe(ffprobe_beside(&ffmpeg)),
+        )
+        .await
+    {
+        Ok(url) => url,
+        Err(error) => {
+            diagnostic_log(
+                state,
+                "WARN",
+                "hls.preview_unavailable",
+                &format!("task={id} reason={error}"),
+            );
+            return Err(error.to_string());
+        }
+    };
+    let player =
+        player.unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "vlc.exe" } else { "vlc" }));
+    match launch_media_target(Some(player.clone()), std::ffi::OsStr::new(&url)) {
+        Ok(()) => {
+            diagnostic_log(
+                state,
+                "INFO",
+                "hls.preview_opened",
+                &format!("task={id} player={}", player.display()),
+            );
+            Ok(Some(()))
+        }
+        Err(error) => {
+            diagnostic_log(
+                state,
+                "ERROR",
+                "hls.preview_failed",
+                &format!("task={id} player={} error={error}", player.display()),
+            );
+            Err(error)
+        }
+    }
 }
 
 #[tauri::command]
-fn preview_torrent(state: State<'_, AppState>, id: DownloadId) -> Result<(), String> {
+async fn preview_torrent(state: State<'_, AppState>, id: DownloadId) -> Result<(), String> {
     let (root, player) = {
         let queue = state.queue.lock().map_err(|error| error.to_string())?;
         let task = queue
@@ -10299,7 +10420,19 @@ fn preview_torrent(state: State<'_, AppState>, id: DownloadId) -> Result<(), Str
         let settings = state.settings.lock().map_err(|error| error.to_string())?;
         (task.destination.clone(), settings.media_player_path.clone())
     };
-    let video = previewable_task_media(&root).ok_or_else(|| "media_not_available".to_owned())?;
+    let media_root = root.clone();
+    let media = tauri::async_runtime::spawn_blocking(move || previewable_task_media(&media_root))
+        .await
+        .map_err(|error| error.to_string())?;
+    let video = match media {
+        Some(video) => video,
+        None => {
+            return match preview_hls_in_progress(&state, id, player).await? {
+                Some(()) => Ok(()),
+                None => Err("media_not_available".to_owned()),
+            };
+        }
+    };
     let player =
         player.unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "vlc.exe" } else { "vlc" }));
     diagnostic_log(

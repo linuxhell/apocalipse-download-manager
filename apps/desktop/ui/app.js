@@ -77,6 +77,8 @@ const catalogs = {
     locateFileHint: "If you moved the partial file to another folder or drive, point the app at it to resume from there instead of starting over.",
     openFolder: "Open folder", taskDetails: "Details",
     preview: "Preview",
+    hlsPreviewNotPlayable: "This stream cannot be played before it finishes (it is protected or encrypted). Wait for the download to complete.",
+    hlsPreviewNoSegmentYet: "The first part of the video has not arrived yet. Try again in a few seconds.",
     stopRecording: "Stop and save",
     recordingActive: "Recording",
     linkThisComputer: "This computer",
@@ -293,6 +295,8 @@ const catalogs = {
     locateFileHint: "Se você moveu o arquivo parcial para outra pasta ou disco, indique o novo local para continuar de onde parou em vez de começar do zero.",
     openFolder: "Abrir pasta", taskDetails: "Detalhes",
     preview: "Visualizar",
+    hlsPreviewNotPlayable: "Este vídeo não pode ser assistido antes de terminar (ele é protegido ou criptografado). Aguarde o download concluir.",
+    hlsPreviewNoSegmentYet: "A primeira parte do vídeo ainda não chegou. Tente de novo em alguns segundos.",
     stopRecording: "Parar e salvar",
     recordingActive: "Gravando",
     linkThisComputer: "Este computador",
@@ -509,6 +513,8 @@ const catalogs = {
     locateFileHint: "如果您已将部分下载的文件移动到其他文件夹或磁盘，请指定新位置以从原进度继续，而不是重新开始。",
     openFolder: "打开文件夹", taskDetails: "详情",
     preview: "预览",
+    hlsPreviewNotPlayable: "此视频在下载完成前无法播放（受保护或已加密）。请等待下载完成。",
+    hlsPreviewNoSegmentYet: "视频的第一部分尚未下载完成。请几秒后再试。",
     stopRecording: "停止并保存",
     recordingActive: "正在录制",
     linkThisComputer: "此电脑",
@@ -1149,6 +1155,9 @@ function renderDownloads(force = false) {
           await invoke(command, { id: task.id });
           await refreshDownloads();
         } catch (error) {
+          const text = String(error);
+          if (command === "preview_torrent" && /hls_preview_not_playable/.test(text)) window.alert(t("hlsPreviewNotPlayable"));
+          else if (command === "preview_torrent" && /hls_preview_no_segment_yet/.test(text)) window.alert(t("hlsPreviewNoSegmentYet"));
           reportUiError("main", "renderDownloads", error);
         } finally {
           busyIds.delete(task.id);
