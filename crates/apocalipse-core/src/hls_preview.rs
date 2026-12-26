@@ -181,6 +181,9 @@ struct SessionState {
     last_access: Instant,
 }
 
+/// Segments of one stream to probe: (stream position, init file, segments).
+type ProbeWork = (usize, Option<PathBuf>, Vec<(u64, PathBuf)>);
+
 /// One task's preview.
 pub struct Session {
     pub token: String,
@@ -272,7 +275,7 @@ impl Session {
 
     /// Probes up to `limit` linked segments. Returns how many are still waiting.
     fn probe_pending(&self, limit: usize) -> usize {
-        let work: Vec<(usize, Option<PathBuf>, Vec<(u64, PathBuf)>)> = {
+        let work: Vec<ProbeWork> = {
             let mut state = self.state.lock().unwrap();
             let mut budget = limit;
             let mut work = Vec::new();
