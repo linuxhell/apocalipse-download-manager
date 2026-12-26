@@ -4,6 +4,13 @@
 use apocalipse_core::hls_preview::{ffprobe, Server};
 use std::{fs, path::PathBuf, time::Duration};
 
+/// The preview server is shared by the whole process, so it must not live on the
+/// runtime of whichever test happens to start it (the app has a single runtime).
+fn runtime() -> &'static tokio::runtime::Runtime {
+    static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+    RUNTIME.get_or_init(|| tokio::runtime::Runtime::new().unwrap())
+}
+
 async fn play_while_downloading(kind: &str, init: Option<&str>) {
     let lab = PathBuf::from(std::env::var("HLS_LAB").unwrap()).join(kind);
     let root = tempfile::tempdir().unwrap();
@@ -82,22 +89,26 @@ async fn play_while_downloading(kind: &str, init: Option<&str>) {
     assert!((duration - 20.0).abs() < 0.6, "played {duration}s of 20s");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[test]
 #[ignore = "needs ffmpeg, ffprobe and HLS_LAB"]
-async fn mpeg_ts_preview_plays_everything() {
-    play_while_downloading("ts", None).await;
+fn mpeg_ts_preview_plays_everything() {
+    runtime().block_on(play_while_downloading("ts", None));
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[test]
 #[ignore = "needs ffmpeg, ffprobe and HLS_LAB"]
-async fn fmp4_preview_plays_everything() {
-    play_while_downloading("fmp4", Some("_init.mp4")).await;
+fn fmp4_preview_plays_everything() {
+    runtime().block_on(play_while_downloading("fmp4", Some("_init.mp4")));
 }
 
 /// Parts arrive out of order and the partial file is renamed at the end, as the
 /// engine does; the player must still get the exact file.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_file_with_holes_is_served_byte_for_byte() {
+#[test]
+fn a_file_with_holes_is_served_byte_for_byte() {
+    runtime().block_on(serve_file_with_holes());
+}
+
+async fn serve_file_with_holes() {
     use apocalipse_core::file_preview::{FileSource, FileView};
     use std::{
         io::{Seek, SeekFrom, Write},
