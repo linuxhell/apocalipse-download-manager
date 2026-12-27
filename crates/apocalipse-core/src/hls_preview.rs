@@ -355,6 +355,11 @@ impl Session {
         self.state.lock().unwrap().ended = true;
     }
 
+    /// The download was resumed after a pause: the playlist grows again.
+    pub fn resume(&self) {
+        self.state.lock().unwrap().ended = false;
+    }
+
     fn touch(&self) {
         self.state.lock().unwrap().last_access = Instant::now();
     }
@@ -692,6 +697,15 @@ impl Server {
         }
     }
 
+    /// Called when the task's engine starts. A pause closed the playlist, and a
+    /// preview opened after resuming must follow the download again.
+    pub fn resume(&self, task: &str) {
+        let token = self.by_task.lock().unwrap().get(task).cloned();
+        if let Some(session) = token.and_then(|t| self.sessions.lock().unwrap().get(&t).cloned()) {
+            session.resume();
+        }
+    }
+
     pub fn has_session(&self, task: &str) -> bool {
         self.by_task.lock().unwrap().contains_key(task)
     }
@@ -933,6 +947,22 @@ mod tests {
         let served = session.file(0, "000.ts").unwrap();
         assert_eq!(fs::read_to_string(served).unwrap(), "video audio");
         assert!(session.file(0, "../secret").is_none());
+    }
+
+    #[test]
+    fn a_preview_follows_the_download_again_after_a_pause() {
+        let root = tempfile::tempdir().unwrap();
+        let work = root.path().join("work");
+        write(&work.join("m/0_v/0.ts"), "video audio");
+        let session = Session::new(work.clone(), root.path().join("cache"), fake_probe()).unwrap();
+        session.prepare().unwrap();
+        session.finish();
+        assert!(session.index().unwrap().contains("ENDLIST"));
+        write(&work.join("m/0_v/1.ts"), "video audio");
+        session.resume();
+        let index = session.index().unwrap();
+        assert!(index.contains("s0/1.ts"), "{index}");
+        assert!(!index.contains("ENDLIST"), "{index}");
     }
 
     #[test]

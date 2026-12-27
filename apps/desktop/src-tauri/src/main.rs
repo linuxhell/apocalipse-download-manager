@@ -7913,6 +7913,9 @@ async fn run_external_download(
     // Some CDNs answer 403 to a client whose TLS fingerprint is not a browser's.
     // yt-dlp can impersonate one when curl_cffi is available; retry once with it
     // after a 403 instead of forcing impersonation (slower) on every request.
+    if let Some(server) = apocalipse_core::hls_preview::Server::running() {
+        server.resume(&id.to_string());
+    }
     let mut impersonation_retry_available = kind == DownloadKind::MediaPage;
     let mut cookie_retry_available = kind == DownloadKind::MediaPage;
     let mut result = loop {
