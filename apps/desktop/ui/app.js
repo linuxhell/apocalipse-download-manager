@@ -77,6 +77,7 @@ const catalogs = {
     locateFileHint: "If you moved the partial file to another folder or drive, point the app at it to resume from there instead of starting over.",
     openFolder: "Open folder", taskDetails: "Details",
     preview: "Preview",
+    drmProtectedStream: "This video is protected by DRM. ADM does not download protected videos.",
     hlsPreviewNotPlayable: "This stream cannot be played before it finishes (it is protected or encrypted). Wait for the download to complete.",
     hlsPreviewIndexNotReady: "This file keeps its index at the end, so it can only be played once that part arrives. Try again later.",
     hlsPreviewNoSegmentYet: "The first part of the video has not arrived yet. Try again in a few seconds.",
@@ -296,6 +297,7 @@ const catalogs = {
     locateFileHint: "Se você moveu o arquivo parcial para outra pasta ou disco, indique o novo local para continuar de onde parou em vez de começar do zero.",
     openFolder: "Abrir pasta", taskDetails: "Detalhes",
     preview: "Visualizar",
+    drmProtectedStream: "Este vídeo é protegido por DRM. O ADM não baixa vídeos protegidos.",
     hlsPreviewNotPlayable: "Este vídeo não pode ser assistido antes de terminar (ele é protegido ou criptografado). Aguarde o download concluir.",
     hlsPreviewIndexNotReady: "Este arquivo guarda o índice no final e só pode ser assistido quando essa parte chegar. Tente de novo mais tarde.",
     hlsPreviewNoSegmentYet: "A primeira parte do vídeo ainda não chegou. Tente de novo em alguns segundos.",
@@ -515,6 +517,7 @@ const catalogs = {
     locateFileHint: "如果您已将部分下载的文件移动到其他文件夹或磁盘，请指定新位置以从原进度继续，而不是重新开始。",
     openFolder: "打开文件夹", taskDetails: "详情",
     preview: "预览",
+    drmProtectedStream: "此视频受 DRM 保护。ADM 不下载受保护的视频。",
     hlsPreviewNotPlayable: "此视频在下载完成前无法播放（受保护或已加密）。请等待下载完成。",
     hlsPreviewIndexNotReady: "此文件的索引位于末尾，需等该部分下载完成后才能播放。请稍后再试。",
     hlsPreviewNoSegmentYet: "视频的第一部分尚未下载完成。请几秒后再试。",
@@ -1125,6 +1128,8 @@ function renderDownloads(force = false) {
         ? t("torrentSelectionUpdateRequired")
         : failureMessage === "facebook_direct_download_unavailable_use_recording"
         ? t("facebookRecordingFallback")
+        : failureMessage === "drm_protected_stream"
+        ? t("drmProtectedStream")
         : failureMessage === "network_waiting_for_reconnect"
           ? t("networkWaitingHint")
           : failureMessage;
@@ -2782,14 +2787,17 @@ document.querySelector("#analyze").onclick = async () => {
       const select = document.querySelector("#media-format");
       select.replaceChildren();
       option(select, "original", pendingMediaKind === "audio" ? "Original (MP4/M4A)" : t("bestQuality"));
-      for (const format of ["mp3", "m4a", "opus", "flac", "wav"])
+      const smooth = /\.isml?\/manifest(?:$|[?#])|#adm\.ism$/i.test(url.value);
+      const dash = /\.mpd(?:$|[?#])|#adm\.mpd$/i.test(url.value);
+      // FFmpeg extracts the audio, and it cannot read Smooth Streaming.
+      if (!smooth) for (const format of ["mp3", "m4a", "opus", "flac", "wav"])
         option(select, `audio:${format}`, `${t("audioOnly")} · ${format.toUpperCase()}`);
       const audioHls = pendingMediaKind === "audio" && showDirectAudioConversion(url.value, fileName.value, pendingMediaKind);
       select.hidden = audioHls;
       document.querySelector("#hls-audio-conversion").hidden = !audioHls;
       document.querySelector("#hls-convert-audio").checked = false;
       updateHlsAudioConversion();
-      showCapturedPreview({ title: pendingTitle || "HLS", thumbnail: pendingThumbnail, kind: "M3U8 / HLS", duration: pendingDuration, size: pendingExpectedSize, showFormats: true });
+      showCapturedPreview({ title: pendingTitle || "HLS", thumbnail: pendingThumbnail, kind: smooth ? "ISM / Smooth Streaming" : dash ? "MPD / DASH" : "M3U8 / HLS", duration: pendingDuration, size: pendingExpectedSize, showFormats: true });
     } else if (showDirectAudioConversion(url.value, fileName.value, pendingMediaKind)) {
       const select = document.querySelector("#media-format");
       select.replaceChildren();

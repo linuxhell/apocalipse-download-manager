@@ -2,6 +2,8 @@
   globalThis.ADM_DIAG?.register("content.js");
   let shortcutKeys = { force: "Shift", bypass: "Alt" };
   const heldShortcutKeys = new Set();
+  const isStreamManifest = (url) => globalThis.ADM_DOWNLOAD_URLS?.isStreamManifest(url)
+    ?? /\.m3u8(?:$|[?#])/i.test(String(url || ""));
   let interfaceLanguage = "en";
   let desktopTheme = "white";
   let refreshOverlayLanguages = () => {};
@@ -1042,7 +1044,7 @@
         thumbnail: thumbnail ?? thumbnailFor(element, kind),
         title: titleInfo.title,
         titleSource: titleInfo.source,
-        size: measuredSize > 0 && !/\.m3u8(?:$|[?#])/i.test(url) ? measuredSize : null,
+        size: measuredSize > 0 && !isStreamManifest(url) ? measuredSize : null,
         duration: Number.isFinite(duration) && duration > 0 ? duration : null,
         ...extra,
       });
@@ -1162,8 +1164,9 @@
       element.querySelectorAll("source").forEach((source) => add(source.src, "audio", element));
     });
     document.querySelectorAll("img").forEach((element) => add(element.currentSrc || element.src, "image", element));
+    const pageManifests = new Set(hlsForPage().candidates);
     performance.getEntriesByType("resource").forEach((entry) => {
-      if (/\.m3u8(?:$|[?#])/i.test(entry.name) && !items.has(`video:${entry.name}`)) {
+      if (pageManifests.has(entry.name) && !items.has(`video:${entry.name}`)) {
         add(entry.name, "video", null, "");
       }
     });
@@ -1481,8 +1484,9 @@
   };
   document.addEventListener("click", handleDocumentClick, true);
   const hlsForPage = () => {
-    const urls = [...new Set(performance.getEntriesByType("resource").map((entry) => entry.name)
-      .filter((url) => /\.m3u8(?:$|[?#])/i.test(url)))];
+    const found = [...new Set(performance.getEntriesByType("resource").map((entry) => entry.name)
+      .filter(isStreamManifest))];
+    const urls = globalThis.ADM_DOWNLOAD_URLS?.preferHls(found) || found;
     const masters = urls.filter((url) => /(?:\/master\/|master\.m3u8)/i.test(url));
     return { candidates: urls, fallback: masters.at(-1) || urls.at(-1) || null };
   };
@@ -1514,7 +1518,7 @@
     const directHttpPlayer = !element.srcObject && /^https?:/i.test(playerSource || "");
     // The URL actually feeding this player takes precedence over manifests
     // requested by adverts, hidden previews or another video in the same frame.
-    if (directHttpPlayer && !/\.m3u8(?:$|[?#])/i.test(playerSource)) return immediate;
+    if (directHttpPlayer && !isStreamManifest(playerSource)) return immediate;
     const hls = hlsForPage();
     if (directHttpPlayer) {
       hls.candidates = [playerSource];
@@ -2089,7 +2093,7 @@
         const ambiguousSocialTrack = Boolean(socialVideo && !extractorPageSelected && !companionAudioUrl
           && !/\.(?:m3u8|mpd)(?:$|[?#])/i.test(currentUrl));
         const requestUrls = extractorPageSelected ? [] : isRedditPage() ? reddit.requestUrls || [currentUrl] : socialVideo ? [currentUrl] : [...new Set([
-          ...(resolved?.requestUrls?.length ? resolved.requestUrls : (/\.m3u8(?:$|[?#])/i.test(String(currentUrl)) ? hlsForPage().candidates : [])),
+          ...(resolved?.requestUrls?.length ? resolved.requestUrls : (isStreamManifest(currentUrl) ? hlsForPage().candidates : [])),
           ...(directFacebookMedia && /^https?:/i.test(directFacebookMedia) ? [directFacebookMedia] : []),
         ])];
         trace("overlay_download_candidate_selected", "download", {
@@ -2460,7 +2464,9 @@
   }
   const style = document.createElement("style");
   style.textContent = ".apocalipse-media-download[hidden]{display:none!important}.apocalipse-media-download{position:absolute!important;z-index:2147483647!important;border:2px solid var(--apocalipse-foreground,#111)!important;border-radius:8px!important;padding:8px 11px!important;background:var(--apocalipse-accent,#ffffff)!important;color:var(--apocalipse-foreground,#111)!important;font:700 13px system-ui!important;box-shadow:0 3px 12px #0006!important;cursor:pointer!important;overflow:hidden!important;isolation:isolate!important;transition:border-color .15s,background .15s,box-shadow .15s!important}.apocalipse-media-download::after{content:\"\"!important;position:absolute!important;inset:50%!important;border-radius:999px!important;background:color-mix(in srgb,var(--apocalipse-accent,#ffffff) 42%,transparent)!important;opacity:0!important;pointer-events:none!important;transform:translate(-50%,-50%) scale(0)!important}.apocalipse-media-download.apocalipse-click-feedback{animation:apocalipse-overlay-press .34s cubic-bezier(.2,.8,.2,1)!important}.apocalipse-media-download.apocalipse-click-feedback::after{animation:apocalipse-overlay-wave .34s ease-out!important}@keyframes apocalipse-overlay-press{0%{transform:scale(1)}42%{transform:scale(.92);filter:brightness(1.03)}100%{transform:scale(1)}}@keyframes apocalipse-overlay-wave{0%{opacity:.85;transform:translate(-50%,-50%) scale(0)}100%{opacity:0;transform:translate(-50%,-50%) scale(5)}}.apocalipse-media-download:hover{background:var(--apocalipse-accent,#ffffff)!important;filter:brightness(1.08)!important;box-shadow:0 3px 14px #000a!important}.apocalipse-media-download:disabled{cursor:wait!important;opacity:.85!important}.apocalipse-media-record{color:var(--apocalipse-foreground,#111)!important;background:var(--apocalipse-accent,#ffffff)!important}@media (prefers-reduced-motion:reduce){.apocalipse-media-download.apocalipse-click-feedback{animation-duration:.12s!important}.apocalipse-media-download.apocalipse-click-feedback::after{animation:none!important}}";
-  document.documentElement.append(style);
+  // XML, SVG and other raw documents have no buttons; adding a node there would
+  // show up in the text the person is reading.
+  if (document.documentElement.namespaceURI === "http://www.w3.org/1999/xhtml") document.documentElement.append(style);
   const restartOverlayButtonFeedback = (button) => {
     if (!button || button.disabled) return;
     button.classList.remove("apocalipse-click-feedback");
@@ -2530,7 +2536,7 @@
       audio: found.filter(v => v.kind === "audio").length, images: found.filter(v => v.kind === "image").length }, scanTrace);
     (async () => {
       let selectedItems = found;
-      const hls = found.filter((item) => /\.m3u8(?:$|[?#])/i.test(item.url));
+      const hls = found.filter((item) => isStreamManifest(item.url));
       if (hls.length > 0) {
         const visibleMedia = document.querySelector("video,audio");
         const analyzed = await chrome.runtime.sendMessage({ type: "APOCALIPSE_ANALYZE_HLS", urls: hls.map((item) => item.url), duration: Number.isFinite(visibleMedia?.duration) ? visibleMedia.duration : null });

@@ -7882,6 +7882,34 @@ async fn run_external_download(
     }
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     command.kill_on_drop(true);
+    if kind == DownloadKind::Hls
+        && apocalipse_core::classifier::is_dash_or_smooth_manifest(&task.source)
+    {
+        let request = hls_refusal::Request::from_command(command.as_std());
+        let protected = tokio::select! {
+            biased;
+            _ = &mut cancellation => return,
+            protected = hls_refusal::is_drm_protected(&task.source, &request) => protected,
+        };
+        if protected {
+            diagnostic_log(
+                &app.state::<AppState>(),
+                "WARN",
+                "external.drm_protected",
+                &format!("task={id} url={}", redact_url(&task.source)),
+            );
+            if let Some(workspace) = media_work_directory.as_deref() {
+                let _ = fs::remove_dir_all(workspace);
+            }
+            update_task(&app, id, true, |item| {
+                item.state = DownloadState::Failed {
+                    message: "drm_protected_stream".to_owned(),
+                };
+            });
+            release_worker_slot(&app, id);
+            return;
+        }
+    }
     // Some CDNs answer 403 to a client whose TLS fingerprint is not a browser's.
     // yt-dlp can impersonate one when curl_cffi is available; retry once with it
     // after a 403 instead of forcing impersonation (slower) on every request.
@@ -9364,7 +9392,15 @@ fn sanitize_title_for_filename(title: &str) -> String {
 fn suggested_download_name(source: &str) -> String {
     let name = suggested_name(source);
     if classify_url(source) == Some(DownloadKind::Hls) {
-        let stem = Path::new(&name)
+        // "film.ism/Manifest" is named by its folder.
+        let smooth = url::Url::parse(source).ok().and_then(|url| {
+            let mut parts = url.path_segments()?.rev();
+            parts
+                .next()?
+                .eq_ignore_ascii_case("manifest")
+                .then(|| parts.next().map(suggested_name))?
+        });
+        let stem = Path::new(smooth.as_deref().unwrap_or(&name))
             .file_stem()
             .and_then(|value| value.to_str())
             .unwrap_or("stream");
@@ -16552,6 +16588,22 @@ mod tests {
                 Some("https://x.com/a/status/1")
             ),
             None
+        );
+    }
+
+    #[test]
+    fn dash_and_smooth_streams_get_a_video_name() {
+        assert_eq!(
+            suggested_download_name("https://cdn.test/v/show.mpd?t=1"),
+            "show.mp4"
+        );
+        assert_eq!(
+            suggested_download_name("https://cdn.test/v/film.ism/Manifest"),
+            "film.mp4"
+        );
+        assert_eq!(
+            suggested_download_name("https://cdn.test/v/show.m3u8"),
+            "show.mp4"
         );
     }
 

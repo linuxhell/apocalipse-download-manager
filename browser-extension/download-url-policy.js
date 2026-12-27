@@ -40,5 +40,21 @@
     }
     return current;
   };
-  globalThis.ADM_DOWNLOAD_URLS = Object.freeze({ isMicrosoftUpdateFile, uupFileName, unwrapRedirectUrl });
+  // DASH (.mpd) and Smooth Streaming (.ism/Manifest). Social sites have their
+  // own pipelines, which already pick the right file.
+  const isDashManifest = (value) => {
+    try {
+      const url = new URL(value);
+      if (!/^https?:$/.test(url.protocol)
+        || /(?:^|\.)(?:redd\.it|facebook\.com|fbcdn\.net|instagram\.com|cdninstagram\.com|tiktok\.com|youtube\.com|googlevideo\.com)$/i.test(url.hostname)) return false;
+      return /\.mpd$|\.isml?\/manifest$/i.test(url.pathname) || /^#adm\.(?:mpd|ism)$/.test(url.hash);
+    } catch { return false; }
+  };
+  const isStreamManifest = (value) => /\.m3u8(?:$|[?#])/i.test(String(value || "")) || isDashManifest(value);
+  // A page may offer the same video as HLS and DASH: keep the HLS route then.
+  const preferHls = (urls) => {
+    const hls = urls.filter((url) => !isDashManifest(url));
+    return hls.length ? hls : urls;
+  };
+  globalThis.ADM_DOWNLOAD_URLS = Object.freeze({ isMicrosoftUpdateFile, uupFileName, unwrapRedirectUrl, isDashManifest, isStreamManifest, preferHls });
 })();

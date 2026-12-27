@@ -133,7 +133,7 @@ test("an HLS URL with an audio-only hint (aac/m4a/mp3/opus) is suggested with an
   // video for any site, not just SoundCloud.
   const fnBody = main.slice(
     main.indexOf("fn suggested_download_name("),
-    main.indexOf("fn suggested_download_name(") + 900,
+    main.indexOf("fn suggested_download_name(") + 1500,
   );
   assert.match(fnBody, /\["aac", "m4a", "mp3", "opus", "audio"\]/);
   assert.match(fnBody, /"m4a"/);

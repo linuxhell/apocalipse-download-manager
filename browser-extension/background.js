@@ -254,6 +254,17 @@ if (chrome.webRequest?.onResponseStarted) {
     const capturedMedia = mediaResponse && (socialHost || sameSiteHost);
     void globalThis.ADM_DIAG_WORKER?.network(details, capturedMedia,
       capturedMedia ? "accepted_by_capture_filter" : mediaResponse ? "host_not_in_capture_filter" : "not_classified_as_media");
+    if (!hlsResponse && !(details.statusCode >= 400)) {
+      const mark = /^application\/dash\+xml\b/.test(contentType) ? "#adm.mpd"
+        : /^application\/vnd\.ms-sstr\+xml\b/.test(contentType) ? "#adm.ism" : "";
+      const urls = globalThis.ADM_DOWNLOAD_URLS;
+      const plain = details.url.split("#")[0];
+      const url = urls?.isDashManifest(plain) ? plain : mark && urls?.isDashManifest(plain + mark) ? plain + mark : null;
+      if (url) {
+        recentHlsManifests.push({ tabId: details.tabId, frameId: details.frameId, url, initiator: details.initiator || details.originUrl || null, capturedAt: Date.now() });
+        recentHlsManifests.splice(0, Math.max(0, recentHlsManifests.length - 100));
+      }
+    }
     if (hlsResponse) {
       const url = /\.m3u8(?:$|[?#])/i.test(details.url) ? details.url : details.url.split("#")[0] + "#adm.m3u8";
       recentHlsManifests.push({ tabId: details.tabId, frameId: details.frameId, url, initiator: details.initiator || details.originUrl || null, capturedAt: Date.now() });
@@ -512,11 +523,23 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   }
 });
 
+// Length declared by a DASH or Smooth Streaming manifest; live ones have none.
+function dashDuration(text) {
+  const iso = text.match(/\bmediaPresentationDuration\s*=\s*["']P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:([\d.]+)S)?["']/);
+  if (iso) return (((+iso[1] || 0) * 24 + (+iso[2] || 0)) * 60 + (+iso[3] || 0)) * 60 + (+iso[4] || 0) || null;
+  const smooth = text.match(/<SmoothStreamingMedia\b[^>]*>/)?.[0];
+  const duration = +(smooth?.match(/\bDuration\s*=\s*["'](\d+)/)?.[1] || 0);
+  return duration ? duration / +(smooth.match(/\bTimeScale\s*=\s*["'](\d+)/)?.[1] || 1e7) : null;
+}
+
 async function hlsDuration(url, depth = 0) {
   if (depth > 1) return { duration: null, requestUrls: [url], mediaKind: null };
   const response = await fetch(url, { credentials: "include", redirect: "follow" });
   if (!response.ok) return { duration: null, requestUrls: [url], mediaKind: null };
   const text = await response.text();
+  if (globalThis.ADM_DOWNLOAD_URLS?.isDashManifest(url)) {
+    return { duration: dashDuration(text), requestUrls: [url], mediaKind: null };
+  }
   const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   const variant = lines.findIndex((line) => line.startsWith("#EXT-X-STREAM-INF"));
   if (variant >= 0) {
@@ -1111,7 +1134,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       .filter((item) => item.tabId === tabId && item.capturedAt >= navigationStartedAt)
       .sort((left, right) => left.capturedAt - right.capturedAt)
       .map((item) => item.url))].slice(-10);
-    reply({ urls });
+    reply({ urls: globalThis.ADM_DOWNLOAD_URLS?.preferHls(urls) || urls });
     return;
   }
   if (message?.type === "APOCALIPSE_VERIFY_REDDIT_HLS") {

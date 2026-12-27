@@ -203,17 +203,42 @@ fn describe(label: &str, result: &Result<Answer, String>) -> String {
     }
 }
 
+fn client_for(request: &Request) -> Option<reqwest::Client> {
+    let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(8));
+    if let Some(proxy) = request.proxy.as_deref() {
+        builder = builder.proxy(reqwest::Proxy::all(proxy).ok()?);
+    }
+    builder.build().ok()
+}
+
+/// DASH and Smooth Streaming manifests declare DRM. Without this check the
+/// engine reports success and leaves an encrypted file that no player opens.
+fn declares_drm(manifest: &str) -> bool {
+    (manifest.contains("<MPD") && manifest.contains("ContentProtection"))
+        || (manifest.contains("<SmoothStreamingMedia") && manifest.contains("<Protection"))
+}
+
+/// `false` when the manifest is clear or could not be read: the engine then
+/// reports its own error.
+pub async fn is_drm_protected(source: &str, request: &Request) -> bool {
+    let (Some(client), Ok(address)) = (client_for(request), url::Url::parse(source)) else {
+        return false;
+    };
+    match ask(&client, &address, &request.headers, 16 << 20).await {
+        Ok(answer) if answer.status < 400 => {
+            // Some packagers write UTF-16: dropping the zero bytes is enough to
+            // look for ASCII names.
+            let text: Vec<u8> = answer.body.into_iter().filter(|byte| *byte != 0).collect();
+            declares_drm(&String::from_utf8_lossy(&text))
+        }
+        _ => false,
+    }
+}
+
 /// One line per question asked. Hosts are shown; addresses are not.
 pub async fn explain(source: &str, request: &Request) -> Vec<String> {
     let mut lines = Vec::new();
-    let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(8));
-    if let Some(proxy) = request.proxy.as_deref() {
-        match reqwest::Proxy::all(proxy) {
-            Ok(proxy) => builder = builder.proxy(proxy),
-            Err(_) => return vec!["proxy_invalid".to_owned()],
-        }
-    }
-    let (Ok(client), Ok(mut address)) = (builder.build(), url::Url::parse(source)) else {
+    let (Some(client), Ok(mut address)) = (client_for(request), url::Url::parse(source)) else {
         return vec!["check_unavailable".to_owned()];
     };
     let mut piece = None;
@@ -229,6 +254,10 @@ pub async fn explain(source: &str, request: &Request) -> Vec<String> {
             return lines;
         }
         let text = String::from_utf8_lossy(&answer.body).into_owned();
+        if !text.trim_start_matches('\u{feff}').starts_with("#EXTM3U") {
+            lines.push("piece: not_an_hls_playlist".to_owned());
+            return lines;
+        }
         match next_address(&text, &answer.url) {
             Some((true, variant)) => address = variant,
             Some((false, first)) => {
@@ -313,6 +342,19 @@ mod tests {
     }
 
     #[test]
+    fn protected_manifests_are_recognised() {
+        assert!(declares_drm(
+            "<MPD><Period><ContentProtection schemeIdUri=\"urn:mpeg:dash:mp4protection:2011\"/>"
+        ));
+        assert!(declares_drm(
+            "<SmoothStreamingMedia><Protection><ProtectionHeader>"
+        ));
+        assert!(!declares_drm("<MPD><Period><AdaptationSet/>"));
+        assert!(!declares_drm("<SmoothStreamingMedia><StreamIndex/>"));
+        assert!(!declares_drm("#EXTM3U ContentProtection"));
+    }
+
+    #[test]
     fn error_pages_lose_signed_addresses_and_ips() {
         let text =
             readable_body(b"<p>Denied\n for 203.0.113.9, https://a.test/x.ts?t=SECRET&i=1</p>");
@@ -335,6 +377,10 @@ mod tests {
                 let request = String::from_utf8_lossy(&buffer[..read]).to_ascii_lowercase();
                 let (status, body) = if request.starts_with("get /index.m3u8") {
                     ("200 OK", "#EXTM3U\n#EXTINF:4,\nseg-1.ts\n")
+                } else if request.starts_with("get /drm.mpd") {
+                    ("200 OK", "<MPD><ContentProtection/></MPD>")
+                } else if request.starts_with("get /clear.mpd") {
+                    ("200 OK", "<MPD><Period/></MPD>")
                 } else if request.starts_with("get /seg-1.ts?t=secret") {
                     ("200 OK", "x")
                 } else {
@@ -357,6 +403,16 @@ mod tests {
             &format!("http://{address}/index.m3u8?t=secret"),
             &request,
         ));
+        for (name, expected) in [("drm.mpd", true), ("clear.mpd", false), ("gone.mpd", false)] {
+            let source = format!("http://{address}/{name}");
+            assert_eq!(
+                runtime.block_on(is_drm_protected(&source, &request)),
+                expected,
+                "{name}"
+            );
+        }
+        let xml = runtime.block_on(explain(&format!("http://{address}/clear.mpd"), &request));
+        assert_eq!(xml.last().unwrap(), "piece: not_an_hls_playlist");
         let all = lines.join("\n");
         assert!(lines[0].starts_with("playlist: status=200"), "{all}");
         assert!(

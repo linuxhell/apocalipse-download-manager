@@ -86,6 +86,20 @@ pub fn is_x_status_page(input: &str) -> bool {
     )
 }
 
+/// A DASH (`.mpd`) or Smooth Streaming (`.ism/Manifest`) manifest. The browser
+/// extension marks those it only knows by Content-Type with a fragment.
+pub fn is_dash_or_smooth_manifest(input: &str) -> bool {
+    let Ok(url) = Url::parse(input) else {
+        return false;
+    };
+    let path = url.path().to_ascii_lowercase();
+    matches!(url.scheme(), "http" | "https")
+        && (path.ends_with(".mpd")
+            || path.ends_with(".ism/manifest")
+            || path.ends_with(".isml/manifest")
+            || matches!(url.fragment(), Some("adm.mpd" | "adm.ism")))
+}
+
 pub fn classify_url(input: &str) -> Option<DownloadKind> {
     if input.starts_with("magnet:?") {
         return Some(DownloadKind::Magnet);
@@ -116,7 +130,11 @@ pub fn classify_url(input: &str) -> Option<DownloadKind> {
     let path = url.path().to_ascii_lowercase();
     if path.ends_with(".torrent") {
         Some(DownloadKind::Torrent)
-    } else if path.ends_with(".m3u8") || url.fragment() == Some("adm.m3u8") {
+    } else if path.ends_with(".m3u8")
+        || url.fragment() == Some("adm.m3u8")
+        || is_dash_or_smooth_manifest(input)
+    {
+        // N_m3u8DL-RE downloads HLS, DASH and Smooth Streaming alike.
         // The fragment marks manifests the browser extension identified by
         // Content-Type on URLs that carry no ".m3u8" extension.
         Some(DownloadKind::Hls)
@@ -162,6 +180,30 @@ pub fn classify_url(input: &str) -> Option<DownloadKind> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dash_and_smooth_streaming_use_the_stream_engine() {
+        for manifest in [
+            "https://cdn.test/v/manifest.mpd?token=x",
+            "https://cdn.test/film.ism/Manifest",
+            "https://cdn.test/live.isml/manifest?t=1",
+            "https://cdn.test/play?id=1#adm.mpd",
+            "https://cdn.test/play?id=1#adm.ism",
+        ] {
+            assert!(is_dash_or_smooth_manifest(manifest), "{manifest}");
+            assert_eq!(classify_url(manifest), Some(DownloadKind::Hls));
+        }
+        for other in [
+            "https://cdn.test/a.mpd.zip",
+            "https://cdn.test/manifest",
+            "https://cdn.test/a?file=x.mpd",
+            "ftp://cdn.test/a.mpd",
+        ] {
+            assert!(!is_dash_or_smooth_manifest(other), "{other}");
+            assert_ne!(classify_url(other), Some(DownloadKind::Hls), "{other}");
+        }
+        assert!(!is_dash_or_smooth_manifest("https://cdn.test/a.m3u8"));
+    }
 
     #[test]
     fn tweet_permalinks_are_media_pages() {
