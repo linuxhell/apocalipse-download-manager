@@ -52,3 +52,9 @@ test("Firefox packages load the same background scripts as the Chromium worker",
     for (const name of imported) assert.ok(list.includes(`"${name}"`), `${workflow}: ${name}`);
   }
 });
+
+test("the engine leaves the segment list the preview needs, and a paused preview is closed", () => {
+  assert.match(main, /"--write-meta-json=true"/);
+  assert.match(main, /if !downloading \{\s*server\.finish\(&id\.to_string\(\)\);/);
+  assert.match(main, /server\.resume\(&id\.to_string\(\)\);/);
+});

@@ -7856,7 +7856,8 @@ async fn run_external_download(
                     // ADM removes the whole workspace after publishing the file; keeping the
                     // segments until then lets a running preview link the last ones.
                     "--del-after-done=false",
-                    "--write-meta-json=false",
+                    // The preview reads the complete list of segments from it.
+                    "--write-meta-json=true",
                     "--no-log=true",
                     "--no-ansi-color=true",
                     "--disable-update-check=true",
@@ -10534,6 +10535,17 @@ async fn preview_hls_in_progress(
             return Err(error.to_string());
         }
     };
+    // Paused or stopped: the player gets what is on disk and then ends, instead
+    // of waiting for segments nobody is downloading.
+    let downloading = state
+        .queue
+        .lock()
+        .map_err(|error| error.to_string())?
+        .iter()
+        .any(|task| task.id == id && matches!(task.state, DownloadState::Downloading));
+    if !downloading {
+        server.finish(&id.to_string());
+    }
     let player =
         player.unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "vlc.exe" } else { "vlc" }));
     match launch_media_target(Some(player.clone()), std::ffi::OsStr::new(&url)) {

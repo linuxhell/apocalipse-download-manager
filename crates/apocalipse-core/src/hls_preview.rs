@@ -4,7 +4,11 @@
 //! decrypted segments (`00000.ts`, `00001.ts`, … plus `_init.mp4` for fMP4).
 //! A preview session links the contiguous run of finished segments into a
 //! private cache (hard links: no extra disk space, and they survive the engine
-//! deleting its folder) and serves them on 127.0.0.1 as a growing HLS EVENT
+//! deleting its folder) and serves them on 127.0.0.1. When the engine's own
+//! list of segments is known, players get the whole video as a normal playlist
+//! and a request for a segment that is still missing waits for it. (VLC treats
+//! a growing playlist as a live broadcast: it starts near the end and shows
+//! nothing while there are only a few segments.) Otherwise it is a growing EVENT
 //! playlist. Any player that plays HLS from a URL (VLC, mpv, PotPlayer) can then
 //! start at the first segment while the rest keeps downloading; the playlist is
 //! closed with `#EXT-X-ENDLIST` once the download ends.
@@ -30,6 +34,10 @@ const PROBES_PER_REQUEST: usize = 24;
 const IDLE_AFTER_END: Duration = Duration::from_secs(10 * 60);
 /// An unfinished session nobody has asked for in this long is removed too.
 const IDLE_WHILE_RUNNING: Duration = Duration::from_secs(60 * 60);
+/// How long opening a preview waits for every stream to start.
+const STREAMS_WAIT: Duration = Duration::from_secs(6);
+/// Longest a player is kept waiting for one missing segment.
+const SEGMENT_WAIT: Duration = Duration::from_secs(30 * 60);
 const SUBTITLE_EXTENSIONS: &[&str] = &["vtt", "srt", "webvtt", "ttml", "dfxp", "ass", "ssa"];
 
 /// What a probe learns about one segment.
@@ -174,6 +182,75 @@ struct CachedStream {
     unplayable: bool,
     /// Linked from the workspace but not probed yet: (index, cached path).
     pending: Vec<(u64, PathBuf)>,
+    /// Every finished segment, also those after a gap: index → cached name.
+    linked: BTreeMap<u64, String>,
+    /// The engine's complete list, when it is known.
+    plan: Option<Vec<PlannedSegment>>,
+}
+
+/// One segment of the engine's `meta_selected.json`.
+#[derive(Debug, Clone, PartialEq)]
+struct PlannedSegment {
+    index: u64,
+    duration: f64,
+    /// First segment of a part after the first one.
+    discontinuity: bool,
+}
+
+/// The engine's list for one stream folder. Folders are named
+/// `{position}_{group}_{codecs}_{bandwidth}_{language}`.
+fn planned_segments(folder: &Path) -> Option<Vec<PlannedSegment>> {
+    let name = folder.file_name()?.to_str()?;
+    let position: usize = name.split('_').next()?.parse().ok()?;
+    let streams = selected_streams(folder.parent()?)?;
+    let stream = streams.get(position)?;
+    if let Some(bandwidth) = stream.get("Bandwidth").and_then(|v| v.as_u64()) {
+        if !name.contains(&format!("_{bandwidth}_")) {
+            return None;
+        }
+    }
+    let playlist = stream.get("Playlist")?;
+    if playlist.get("IsLive")?.as_bool()? {
+        return None;
+    }
+    let mut plan: Vec<PlannedSegment> = Vec::new();
+    for part in playlist.get("MediaParts")?.as_array()? {
+        for (offset, segment) in part.get("MediaSegments")?.as_array()?.iter().enumerate() {
+            let index = segment.get("Index")?.as_u64()?;
+            if plan.last().is_some_and(|last| last.index >= index) {
+                return None;
+            }
+            let duration = segment.get("Duration")?.as_f64()?;
+            if !(duration.is_finite() && duration > 0.0) {
+                return None;
+            }
+            plan.push(PlannedSegment {
+                index,
+                duration,
+                discontinuity: offset == 0 && !plan.is_empty(),
+            });
+        }
+    }
+    (!plan.is_empty()).then_some(plan)
+}
+
+fn selected_streams(folder: &Path) -> Option<Vec<serde_json::Value>> {
+    let bytes = fs::read(folder.join("meta_selected.json")).ok()?;
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    serde_json::from_slice(bytes).ok()
+}
+
+/// How many video and audio streams the engine is downloading, if known.
+fn expected_streams(workspace: &Path) -> Option<usize> {
+    let folder = discover(workspace).first()?.path.parent()?.to_path_buf();
+    Some(
+        selected_streams(&folder)?
+            .iter()
+            .filter(|stream| {
+                stream.get("MediaType").and_then(|kind| kind.as_str()) != Some("SUBTITLES")
+            })
+            .count(),
+    )
 }
 
 struct SessionState {
@@ -254,6 +331,19 @@ impl Session {
                     stream.init = Some(name);
                 }
             }
+            if stream.plan.is_none() {
+                stream.plan = planned_segments(&dir.path);
+            }
+            for (index, path) in &dir.segments {
+                if stream.linked.contains_key(index) {
+                    continue;
+                }
+                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                link_or_copy(path, &folder.join(name))?;
+                stream.linked.insert(*index, name.to_owned());
+            }
             let start = stream.next_index.or(dir.first_index);
             let Some(mut next) = start else {
                 continue;
@@ -281,10 +371,16 @@ impl Session {
             let mut budget = limit;
             let mut work = Vec::new();
             for (position, stream) in state.streams.iter_mut().enumerate() {
-                if stream.unplayable || budget == 0 {
+                // The engine's list already has the durations: one probe tells
+                // whether the stream plays and what it holds.
+                if stream.unplayable
+                    || budget == 0
+                    || (stream.plan.is_some() && !stream.segments.is_empty())
+                {
                     continue;
                 }
-                let take = stream.pending.len().min(budget);
+                let wanted = if stream.plan.is_some() { 1 } else { budget };
+                let take = stream.pending.len().min(wanted);
                 if take == 0 {
                     continue;
                 }
@@ -346,7 +442,12 @@ impl Session {
             }
             stream.pending.sort_by_key(|(index, _)| *index);
         }
-        state.streams.iter().map(|s| s.pending.len()).sum()
+        state
+            .streams
+            .iter()
+            .filter(|s| s.plan.is_none())
+            .map(|s| s.pending.len())
+            .sum()
     }
 
     /// The download stopped: link what is left and close the playlist.
@@ -377,8 +478,26 @@ impl Session {
     /// Prepares the first answer: at least the first segment of a playable
     /// video (or audio) stream.
     pub fn prepare(&self) -> Result<()> {
-        self.sync()?;
-        self.probe_pending(PROBES_PER_REQUEST);
+        // Players read the list of streams once: give a separate audio stream a
+        // moment to deliver its first segment, or the video would stay silent.
+        let deadline = Instant::now() + STREAMS_WAIT;
+        loop {
+            self.sync()?;
+            self.probe_pending(PROBES_PER_REQUEST);
+            let state = self.state.lock().unwrap();
+            let started = state
+                .streams
+                .iter()
+                .filter(|s| s.unplayable || !s.segments.is_empty())
+                .count();
+            let waiting =
+                !state.ended && expected_streams(&self.workspace).is_some_and(|n| started < n);
+            drop(state);
+            if !waiting || Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
         let state = self.state.lock().unwrap();
         if state
             .streams
@@ -426,7 +545,7 @@ impl Session {
                 "#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"audio\",DEFAULT=YES,AUTOSELECT=YES,URI=\"s{audio}.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,AUDIO=\"audio\"\ns{video}.m3u8\n"
             )),
             (Some(only), None) | (None, Some(only)) => {
-                Some(render_media(&state.streams[only], only, complete))
+                Some(render_stream(&state, only, complete))
             }
             (None, None) => None,
         }
@@ -437,15 +556,47 @@ impl Session {
         let state = self.state.lock().unwrap();
         let stream = state.streams.get(position)?;
         (!stream.unplayable && !stream.segments.is_empty())
-            .then(|| render_media(stream, position, complete))
+            .then(|| render_stream(&state, position, complete))
     }
 
     fn file(&self, position: usize, name: &str) -> Option<PathBuf> {
         let state = self.state.lock().unwrap();
         let stream = state.streams.get(position)?;
         let known =
-            stream.init.as_deref() == Some(name) || stream.segments.iter().any(|s| s.file == name);
+            stream.init.as_deref() == Some(name) || stream.linked.values().any(|file| file == name);
         known.then(|| self.cache.join(format!("s{position}")).join(name))
+    }
+
+    /// A planned segment by index (`n12.ts`). `Err(true)` means it may still come.
+    fn planned_file(&self, position: usize, name: &str) -> std::result::Result<PathBuf, bool> {
+        let index: u64 = name
+            .strip_prefix('n')
+            .and_then(|rest| rest.split('.').next())
+            .and_then(|digits| digits.parse().ok())
+            .ok_or(false)?;
+        let find = || {
+            let state = self.state.lock().unwrap();
+            let stream = state.streams.get(position)?;
+            let file = stream.linked.get(&index)?;
+            Some(self.cache.join(format!("s{position}")).join(file))
+        };
+        if let Some(file) = find() {
+            return Ok(file);
+        }
+        let planned = self
+            .state
+            .lock()
+            .unwrap()
+            .streams
+            .get(position)
+            .and_then(|stream| stream.plan.as_ref())
+            .is_some_and(|plan| plan.iter().any(|segment| segment.index == index));
+        if !planned {
+            return Err(false);
+        }
+        let _ = self.sync();
+        // While the workspace exists the download may go on, even after a pause.
+        find().ok_or_else(|| self.workspace.is_dir())
     }
 }
 
@@ -457,6 +608,57 @@ fn probe_with_init(probe: &Probe, init: &Path, segment: &Path) -> Option<Segment
     let info = probe(&joined);
     let _ = fs::remove_file(&joined);
     info
+}
+
+fn render_stream(state: &SessionState, position: usize, complete: bool) -> String {
+    let stream = &state.streams[position];
+    match &stream.plan {
+        Some(plan) => render_plan(stream, plan, position, state.ended),
+        None => render_media(stream, position, complete),
+    }
+}
+
+/// The whole video as a finished playlist. When the download is stopped, only
+/// the segments at hand, so the player ends instead of waiting for nothing.
+fn render_plan(
+    stream: &CachedStream,
+    plan: &[PlannedSegment],
+    position: usize,
+    stopped: bool,
+) -> String {
+    let shown: Vec<&PlannedSegment> = plan
+        .iter()
+        .take_while(|segment| !stopped || stream.linked.contains_key(&segment.index))
+        .collect();
+    let target = shown
+        .iter()
+        .map(|segment| segment.duration.ceil() as u64)
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let extension = stream
+        .segments
+        .first()
+        .and_then(|segment| segment.file.rsplit_once('.'))
+        .map_or("ts", |(_, extension)| extension);
+    let mut out = format!(
+        "#EXTM3U\n#EXT-X-VERSION:{}\n#EXT-X-TARGETDURATION:{target}\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n",
+        if stream.init.is_some() { 7 } else { 3 }
+    );
+    if let Some(init) = &stream.init {
+        out.push_str(&format!("#EXT-X-MAP:URI=\"s{position}/{init}\"\n"));
+    }
+    for segment in shown {
+        if segment.discontinuity {
+            out.push_str("#EXT-X-DISCONTINUITY\n");
+        }
+        out.push_str(&format!(
+            "#EXTINF:{:.3},\ns{position}/n{}.{extension}\n",
+            segment.duration, segment.index
+        ));
+    }
+    out.push_str("#EXT-X-ENDLIST\n");
+    out
 }
 
 /// Renders one media playlist. EVENT playlists only grow, which lets players
@@ -772,7 +974,12 @@ impl Server {
             }
         }
         let response = if method == "GET" || method == "HEAD" {
-            self.route(path).await
+            let mut ignored = [0u8; 64];
+            tokio::select! {
+                response = self.route(path) => response,
+                // The player seeked or closed while a segment was awaited.
+                _ = stream.read(&mut ignored) => return Ok(()),
+            }
         } else {
             None
         };
@@ -833,7 +1040,26 @@ impl Server {
                 if name.contains(['/', '\\']) || name.starts_with('.') {
                     return None;
                 }
-                let file = session.file(position, &name)?;
+                let since = Instant::now();
+                let file = loop {
+                    if let Some(file) = session.file(position, &name) {
+                        break file;
+                    }
+                    let (lookup, wanted) = (session.clone(), name.clone());
+                    match tokio::task::spawn_blocking(move || {
+                        lookup.planned_file(position, &wanted)
+                    })
+                    .await
+                    .ok()?
+                    {
+                        Ok(file) => break file,
+                        Err(true) if since.elapsed() < SEGMENT_WAIT => {
+                            session.touch();
+                            tokio::time::sleep(Duration::from_millis(400)).await;
+                        }
+                        Err(_) => return None,
+                    }
+                };
                 let content_type = match Path::new(&name)
                     .extension()
                     .and_then(|e| e.to_str())
@@ -963,6 +1189,67 @@ mod tests {
         let index = session.index().unwrap();
         assert!(index.contains("s0/1.ts"), "{index}");
         assert!(!index.contains("ENDLIST"), "{index}");
+    }
+
+    fn plan(counts: &[(&str, usize)]) -> String {
+        let streams: Vec<_> = counts
+            .iter()
+            .map(|(kind, count)| {
+                let segments: Vec<_> = (0..*count)
+                    .map(|index| serde_json::json!({"Index": index, "Duration": 4.5}))
+                    .collect();
+                serde_json::json!({"MediaType": kind, "Bandwidth": 1000, "Playlist": {
+                    "IsLive": false, "MediaParts": [{"MediaSegments": segments}]}})
+            })
+            .collect();
+        format!("\u{feff}{}", serde_json::Value::from(streams))
+    }
+
+    #[test]
+    fn a_known_list_is_offered_whole_and_only_what_exists_after_a_pause() {
+        let root = tempfile::tempdir().unwrap();
+        let work = root.path().join("work");
+        let folder = work.join("m/0_0_avc1_1000_");
+        write(&work.join("m/meta_selected.json"), &plan(&[("VIDEO", 4)]));
+        write(&folder.join("0.ts"), "video audio");
+        write(&folder.join("2.ts"), "video audio");
+        let session = Session::new(work.clone(), root.path().join("cache"), fake_probe()).unwrap();
+        session.prepare().unwrap();
+        let whole = session.index().unwrap();
+        assert!(whole.contains("PLAYLIST-TYPE:VOD"), "{whole}");
+        assert!(
+            whole.contains("#EXTINF:4.500,\ns0/n3.ts\n#EXT-X-ENDLIST"),
+            "{whole}"
+        );
+        assert!(session.planned_file(0, "n2.ts").is_ok());
+        assert_eq!(session.planned_file(0, "n1.ts"), Err(true));
+        assert_eq!(session.planned_file(0, "n9.ts"), Err(false));
+        // Paused: the player gets the first segments and an end.
+        session.finish();
+        let paused = session.index().unwrap();
+        assert!(paused.contains("n0.ts") && !paused.contains("n1.ts"));
+        assert!(paused.ends_with("#EXT-X-ENDLIST\n"), "{paused}");
+        session.resume();
+        write(&folder.join("1.ts"), "video audio");
+        assert!(session.planned_file(0, "n1.ts").is_ok());
+        assert!(session.index().unwrap().contains("n3.ts"));
+        fs::remove_dir_all(&work).unwrap();
+        assert_eq!(session.planned_file(0, "n3.ts"), Err(false));
+    }
+
+    #[test]
+    fn a_live_or_unrelated_list_is_not_used() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("m/0_0_avc1_1000_");
+        write(&folder.join("0.ts"), "video");
+        let meta = root.path().join("m/meta_selected.json");
+        assert!(planned_segments(&folder).is_none());
+        write(&meta, &plan(&[("VIDEO", 2)]).replace("false", "true"));
+        assert!(planned_segments(&folder).is_none());
+        write(&meta, &plan(&[("VIDEO", 2)]).replace("1000", "9"));
+        assert!(planned_segments(&folder).is_none());
+        write(&meta, &plan(&[("VIDEO", 2)]));
+        assert_eq!(planned_segments(&folder).unwrap().len(), 2);
     }
 
     #[test]
