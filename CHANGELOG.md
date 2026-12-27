@@ -1,5 +1,11 @@
 # Apocalipse Download Manager 0.8.22 — Chrome/Edge/Firefox 0.3.217
 
+## 0.10.0 — 2026-12-27
+
+- Vídeos DASH (`.mpd`) e Smooth Streaming (`.ism`) são baixados com vídeo e áudio e detectados pela extensão; os protegidos por DRM são recusados com aviso.
+- "Visualizar" em HLS e DASH começa do início, permite avançar, espera as partes que faltam e toca o que já baixou quando o download está pausado.
+- Extensões Chrome, Edge e Firefox 0.3.221; páginas XML não são mais alteradas.
+
 ## 0.9.9 — 2026-12-26
 
 - O botão "Visualizar" abre vídeos MP4 e HLS que ainda estão baixando e acende assim que eles podem ser assistidos.
