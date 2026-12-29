@@ -368,8 +368,23 @@
     if (typeof value !== "string" || !value.trim()) return null;
     try { return new URL(value, location.href).href; } catch { return null; }
   };
+  // The player other sites embed. yt-dlp gets the ordinary watch address.
+  const youtubeEmbedUrl = () => {
+    try {
+      const page = new URL(location.href);
+      if (!/(?:^|\.)youtube(?:-nocookie)?\.com$/i.test(page.hostname) || !/^\/embed(?:\/|$)/.test(page.pathname)) return null;
+      const id = page.pathname.split("/")[2] || "";
+      if (/^[A-Za-z0-9_-]{11}$/.test(id) && !/^(?:videoseries|live_stream)$/.test(id)) return `https://www.youtube.com/watch?v=${id}`;
+      // Playlists and channel lives: the player names the current video itself.
+      const canonical = new URL(document.querySelector('link[rel="canonical"]')?.href || "");
+      const current = canonical.searchParams.get("v");
+      return /^[A-Za-z0-9_-]{11}$/.test(current || "") ? `https://www.youtube.com/watch?v=${current}` : null;
+    } catch { return null; }
+  };
   const youtubeExtractorUrl = () => {
     try {
+      const embedded = youtubeEmbedUrl();
+      if (embedded) return embedded;
       const page = new URL(location.href);
       const host = page.hostname.toLowerCase();
       if (host === "youtu.be") {
@@ -1156,7 +1171,8 @@
       add(youtubeUrl, "video", video, thumbnail, {
         ...playerContext(video),
         pageExtractor: true,
-        recommended: true,
+        // Inside another site the embed is one item among the page's own.
+        recommended: !youtubeEmbedUrl(),
       });
     }
     document.querySelectorAll("audio").forEach((element) => {

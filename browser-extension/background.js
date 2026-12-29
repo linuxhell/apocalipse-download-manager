@@ -1130,8 +1130,13 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (message?.type === "APOCALIPSE_RECENT_HLS_MANIFESTS") {
     const tabId = Number.isInteger(message.tabId) ? message.tabId : sender.tab?.id;
     const navigationStartedAt = tabNavigationEpochs.get(tabId)?.startedAt || 0;
-    const urls = [...new Set(recentHlsManifests
-      .filter((item) => item.tabId === tabId && item.capturedAt >= navigationStartedAt)
+    const captured = recentHlsManifests
+      .filter((item) => item.tabId === tabId && item.capturedAt >= navigationStartedAt);
+    // A player inside an iframe must not receive the list of another player of
+    // the page. Requests made by a service worker have no frame (-1).
+    const frameId = Number.isInteger(message.tabId) ? 0 : Number(sender.frameId) || 0;
+    const own = captured.filter((item) => item.frameId === frameId || item.frameId === -1);
+    const urls = [...new Set((own.length || frameId > 0 ? own : captured)
       .sort((left, right) => left.capturedAt - right.capturedAt)
       .map((item) => item.url))].slice(-10);
     reply({ urls: globalThis.ADM_DOWNLOAD_URLS?.preferHls(urls) || urls });
