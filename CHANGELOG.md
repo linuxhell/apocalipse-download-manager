@@ -1,5 +1,10 @@
 # Apocalipse Download Manager 0.8.22 — Chrome/Edge/Firefox 0.3.217
 
+## 0.10.1 — 2026-12-29
+
+- Vídeos do YouTube incorporados em outros sites são baixados pelo endereço do próprio vídeo; um player incorporado não recebe mais o stream de outro player da página.
+- Extensões Chrome, Edge e Firefox 0.3.222.
+
 ## 0.10.0 — 2026-12-27
 
 - Vídeos DASH (`.mpd`) e Smooth Streaming (`.ism`) são baixados com vídeo e áudio e detectados pela extensão; os protegidos por DRM são recusados com aviso.
