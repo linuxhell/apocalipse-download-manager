@@ -10,7 +10,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 fs2 = "0.4.3"
-nibiru-xtreme = { git = "https://github.com/linuxhell/nibiru-xtreme", rev = "d0470697cc3ba10ca48b28e8c4f1442466f19354", default-features = false, features = ["upnp"] }
+nibiru-xtreme = { git = "https://github.com/linuxhell/nibiru-xtreme", rev = "3c12213e04a430a6d1ec112c85536ae82f400d54", default-features = false, features = ["upnp"] }
 apocalipse-core = { path = "../../../crates/apocalipse-core" }
 apocalipse-transport-lab = { path = "../../../experiments/transport-lab", features = ["moqt"] }
 anyhow.workspace = true

@@ -1,4 +1,12 @@
-# Apocalipse Download Manager 0.8.22 — Chrome/Edge/Firefox 0.3.217
+# Apocalipse Download Manager
+
+## 0.10.2 — 2026-12-30
+
+- O Nibiru Xtreme 0.3.6 confere o tamanho das respostas HTTP retomadas e coordena a gravação e a limpeza de arquivos parciais.
+- Downloads FTP preservam o nome escolhido. Há suporte a FTPS, FTPES e cadastro de chaves e impressões digitais SFTP.
+- Em **Configurações → Geral → Transferências e recuperação**, configure a reserva de espaço antes do início, a retomada de tarefas diretas interrompidas e as regras de prioridade e velocidade. É possível importar e exportar perfis.
+- As opções avançadas aceitam SHA-256 para downloads HTTP diretos. O diagnóstico mostra segmentos e retentativas. Tarefas HTTP compatíveis permitem renovar o link assinado no mesmo servidor e caminho.
+- As extensões Chrome, Edge e Firefox continuam na versão 0.3.222.
 
 ## 0.10.1 — 2026-12-29
 

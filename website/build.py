@@ -37,7 +37,7 @@ T = {
  ("Media converter","Convert images, audio and video with FFmpeg without overwriting the original."),
  ("Apocalipse Link","Transfer files directly between your computers using authenticated connections with Apocalipse Link."),
  ("Your language","Interface in English, Brazilian Portuguese and Simplified Chinese, with several themes.")],
- down="Download", latest="App links point to the latest release on GitHub.", portable="Portable ZIP",
+ down="Download", latest="Latest version on GitHub", portable="Portable ZIP",
  ext="Browser extensions", start="How to install Apocalipse", steps=[
  "Choose the x64 package for your computer. Extract the ZIP or tar.gz before opening the app. On Linux, you can also download the AppImage and give it permission to run.",
  "To send downloads from Chrome or Edge, extract the extension ZIP into a folder you will keep. Open <b>Extensions</b>, enable <b>Developer mode</b> and choose <b>Load unpacked</b>. Select the folder containing manifest.json.",
@@ -63,7 +63,7 @@ T = {
  ("Conversor de mídia","Converta imagens, áudio e vídeo com FFmpeg sem sobrescrever o original."),
  ("Apocalipse Link","Envie arquivos de um computador para outro usando uma conexão autenticada pelo Apocalipse Link."),
  ("No seu idioma","Interface em português do Brasil, inglês e chinês simplificado, com vários temas.")],
- down="Download", latest="Os links do aplicativo apontam para a versão mais recente no GitHub.", portable="ZIP portátil",
+ down="Download", latest="Versão mais recente no GitHub", portable="ZIP portátil",
  ext="Extensões de navegador", start="Como instalar o Apocalipse", steps=[
  "Escolha o pacote x64 do seu sistema. Extraia o ZIP ou tar.gz antes de abrir o aplicativo. No Linux, você também pode baixar o AppImage e dar permissão de execução ao arquivo.",
  "Para enviar downloads pelo Chrome ou Edge, extraia o ZIP da extensão em uma pasta permanente. Abra <b>Extensões</b>, ative o <b>Modo do desenvolvedor</b> e clique em <b>Carregar sem compactação</b>. Selecione a pasta que contém o arquivo manifest.json.",
@@ -89,7 +89,7 @@ T = {
  ("媒体转换器","使用 FFmpeg 转换图片、音频和视频，不覆盖原文件。"),
  ("Apocalipse Link","通过 Apocalipse Link 验证连接，在自己的电脑之间传输文件。"),
  ("多语言界面","支持简体中文、英语和巴西葡萄牙语界面，并提供多种主题。")],
- down="下载", latest="应用下载链接指向 GitHub 上的最新版本。", portable="便携版 ZIP",
+ down="下载", latest="GitHub 最新版本", portable="便携版 ZIP",
  ext="浏览器扩展", start="如何安装 Apocalipse", steps=[
  "选择适合您系统的 x64 软件包。先解压 ZIP 或 tar.gz，再打开应用。Linux 用户也可以下载 AppImage 并授予文件执行权限。",
  "如需在 Chrome 或 Edge 中使用扩展，请将扩展 ZIP 解压到长期保留的文件夹。在<b>扩展程序</b>页面开启<b>开发者模式</b>，点击<b>加载已解压的扩展程序</b>，然后选择包含 manifest.json 的文件夹。",
@@ -200,14 +200,14 @@ def page(code, path, t):
 <div class="card" id="windows"><h3>Windows</h3><p>x64</p>{btn(f+"windows-x64-portable.zip", t["portable"])}</div>
 <div class="card" id="linux"><h3>Linux</h3><p>x64</p>{btn(f+"linux-x64.AppImage", "AppImage")}{btn(f+"linux-x64-portable.tar.gz", "tar.gz", True)}</div>
 <div class="card" id="macos"><h3>macOS</h3><p>Intel (x64)</p>{btn(f+"macos-x64-portable.zip", t["portable"])}</div></div>
-<p class="small center">{t["latest"]} <a href="{DL}SHA256SUMS.txt">{t["sums"]}</a></p>
+<p class="small center"><a id="current-release" href="{REPO}/releases/latest">{t["latest"]}</a> <a href="{DL}SHA256SUMS.txt">{t["sums"]}</a></p>
 <div class="center card" style="margin-top:20px"><h3>{t["ext"]}</h3>{ext("chrome","zip","Chrome")}{ext("edge","zip","Edge")}{ext("firefox","xpi","Firefox")}</div></section>
 <section id="install"><h2>{t["start"]}</h2><ol>{steps}</ol></section>
 <section class="faq" id="faq"><h2>{t["faq_title"]}</h2>{faq}</section>
 <section class="center"><h2>{t["donate"]}</h2><a class="btn" href="{donate}">PayPal</a></section>
 </div></main>
 <footer><a href="{REPO}">GitHub</a> · <a href="{REPO}/issues">{t["issues"]}</a> · <a href="{donate}">{t["donate"]}</a> · GPL-3.0-or-later</footer>
-{consent}<script src="{up}assets/site.js"></script></body></html>
+{consent}<script src="{up}assets/site.js?v=2"></script></body></html>
 '''
 
 for code, path, _ in LANGS:
@@ -215,7 +215,7 @@ for code, path, _ in LANGS:
     (ROOT / path / "index.html").write_text(page(code, path, T[code]), encoding="utf-8")
 
 # Update a page's date only when its visible content changes, never on rebuild.
-LASTMOD = {"en": "2026-12-21", "pt-BR": "2026-12-21", "zh-CN": "2026-12-21"}
+LASTMOD = {"en": "2026-12-30", "pt-BR": "2026-12-30", "zh-CN": "2026-12-30"}
 XHTML = "http://www.w3.org/1999/xhtml"
 ET.register_namespace("xhtml", XHTML)
 sitemap = ET.Element("urlset", xmlns="http://www.sitemaps.org/schemas/sitemap/0.9")
