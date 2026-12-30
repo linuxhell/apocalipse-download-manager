@@ -121,7 +121,7 @@ pub fn classify_url(input: &str) -> Option<DownloadKind> {
         return Some(DownloadKind::Metalink);
     }
     let url = Url::parse(input).ok()?;
-    if matches!(url.scheme(), "ftp" | "sftp") {
+    if matches!(url.scheme(), "ftp" | "ftps" | "ftpes" | "sftp") {
         return Some(DownloadKind::Ftp);
     }
     if !matches!(url.scheme(), "http" | "https") {
@@ -355,6 +355,16 @@ mod tests {
         assert_eq!(
             classify_url("C:\\Downloads\\video.m3u8"),
             Some(DownloadKind::Hls)
+        );
+    }
+}
+
+#[test]
+fn encrypted_ftp_links_stay_on_native_transport() {
+    for scheme in ["ftps", "ftpes"] {
+        assert_eq!(
+            classify_url(&format!("{scheme}://host/movie.mpd")),
+            Some(DownloadKind::Ftp)
         );
     }
 }

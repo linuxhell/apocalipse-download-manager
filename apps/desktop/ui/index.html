@@ -55,6 +55,7 @@
 <input id="autostart" type="checkbox"/>
 <span><b data-i18n="startWithSystem">Start with the system</b><small data-i18n="startHidden">Open hidden in the system tray</small></span>
 </label><section class="pairing-settings">
+<button type="button" id="transfer-settings">Transfers</button>
 <b data-i18n="smartAutomation">Smart automation</b>
 <button data-i18n="bandwidthPanel" id="open-bandwidth-panel" type="button">Bandwidth</button>
 <label class="setting-toggle compact-toggle"><input id="adaptive-efficiency" type="checkbox"/><span><b data-i18n="adaptiveEfficiency">Adaptive efficiency</b><small data-i18n="adaptiveEfficiencyHint">Optimizes queue order and connection use for the current workload.</small></span></label>
@@ -70,6 +71,8 @@
 <label class="setting-toggle compact-toggle"><input data-association="torrent" type="checkbox"/><span><b>.torrent</b><small>BitTorrent files</small></span></label>
 <label class="setting-toggle compact-toggle"><input data-association="magnet" type="checkbox"/><span><b>magnet:</b><small>Magnet links</small></span></label>
 <label class="setting-toggle compact-toggle"><input data-association="ftp" type="checkbox"/><span><b>ftp:</b><small>FTP links</small></span></label>
+<label class="setting-toggle compact-toggle"><input data-association="ftps" type="checkbox"/><span><b>ftps:</b><small>FTP · TLS implicit</small></span></label>
+<label class="setting-toggle compact-toggle"><input data-association="ftpes" type="checkbox"/><span><b>ftpes:</b><small>FTP · TLS explicit</small></span></label>
 <label class="setting-toggle compact-toggle"><input data-association="sftp" type="checkbox"/><span><b>sftp:</b><small>SFTP links</small></span></label>
 </section><label data-i18n="defaultDirectory" for="default-directory">Default download directory</label><div class="path-picker">
 <input id="default-directory" required="" type="text"/><button data-i18n="browse" data-pick-for="default-directory" type="button">
@@ -357,6 +360,7 @@
 <h3 data-i18n="advancedOptions">Advanced options</h3>
 <div class="advanced-mirrors"><label data-i18n="mirrorUrls" for="mirrors">Mirror URLs (one per line)</label>
 <textarea id="mirrors" placeholder="https://mirror.example/file" rows="2"></textarea></div>
+<div class="advanced-mirrors"><label for="transfer-sha">SHA-256 · HTTP(S)</label><input id="transfer-sha" spellcheck="false" autocomplete="off" maxlength="64" pattern="[a-fA-F0-9]{64}" placeholder="SHA-256"/></div>
 <div class="advanced-priority"><label data-i18n="priority" for="priority">Priority</label>
 <select id="priority"><option data-i18n="priorityHigh" value="10">High</option><option data-i18n="priorityNormal" selected="" value="0">Normal</option><option data-i18n="priorityLow" value="-10">Low</option></select></div>
 <div class="advanced-bandwidth"><label data-i18n="downloadBandwidthLimit" for="download-bandwidth-limit">This download limit</label>
@@ -501,6 +505,10 @@
 <script src="transfer-parts.js"></script>
 <script src="theme-settings.js"></script>
 <script src="app.js"></script>
+<dialog id="transfer-panel" aria-labelledby="transfer-heading">
+<div class="dialog-head"><h2 id="transfer-heading"></h2><button type="button" id="transfer-close" class="close" aria-label="Close">×</button></div>
+<div id="transfer-content"></div></dialog>
+<script src="transfer-panel.js"></script>
 <script src="diagnostics-panel.js"></script>
 </body>
 </html>

@@ -75,56 +75,29 @@ fn remove_file(path: &Path) -> io::Result<()> {
 /// Called on a blocking worker only after the task has been cancelled/removed.
 pub fn cleanup(destination: &Path) -> io::Result<()> {
     let paths = paths(destination);
-    let lock = paths.last().unwrap();
-    let mut options = fs::OpenOptions::new();
-    options.read(true).write(true);
-    #[cfg(windows)]
+    if destination
+        .parent()
+        .is_some_and(|p| !p.as_os_str().is_empty() && !p.try_exists().unwrap_or(true))
     {
-        use std::os::windows::fs::OpenOptionsExt;
-        // Exclusive open prevents deleting data while an older engine handle exists.
-        // Delete-on-close removes the lock atomically when this exclusive handle closes.
-        options
-            .share_mode(0)
-            .access_mode(0xC0010000)
-            .custom_flags(0x04000000);
+        return Ok(());
     }
-    let mut lease = None;
-    for attempt in 0..40 {
-        match fs::symlink_metadata(lock) {
-            Ok(metadata) if !metadata.is_file() || metadata.file_type().is_symlink() => {
-                return Err(io::Error::other("invalid Xtreme lock path"));
+    // Cleanup competes for exactly the same lease as writers, even when the
+    // lock did not exist at entry. Never unlink a successor's lock.
+    let mut attempts = 0;
+    let lease = loop {
+        match nibiru_xtreme::engine::DestinationLock::acquire(destination) {
+            Ok(lease) => break lease,
+            Err(error) if attempts < 39 && error.to_string().contains("already in use") => {
+                attempts += 1;
+                std::thread::sleep(Duration::from_millis(250));
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => break,
-            Err(error) => return Err(error),
-            _ => {}
+            Err(error) => return Err(io::Error::other(error.to_string())),
         }
-        if let Ok(file) = options.open(lock) {
-            if file.try_lock().is_ok() {
-                lease = Some(file);
-                break;
-            }
-        }
-        if attempt == 39 {
-            return Err(io::Error::other(
-                "Xtreme destination is still in use; partial files preserved",
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(250));
-    }
+    };
     for path in paths.iter().take(paths.len() - 1) {
         remove_file(path)?;
     }
-    #[cfg(not(windows))]
-    remove_file(lock)?;
     drop(lease);
-    // Windows deletes the lock when the exclusive handle closes; if something (an indexer, an
-    // antivirus scan) still has it open the deletion lands a moment later, so make sure it is gone.
-    for _ in 0..20 {
-        match remove_file(lock) {
-            Ok(()) if !lock.exists() => break,
-            Ok(()) | Err(_) => std::thread::sleep(Duration::from_millis(100)),
-        }
-    }
     cleanup_metalink_staging(destination)
 }
 

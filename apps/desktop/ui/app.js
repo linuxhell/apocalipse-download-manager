@@ -1191,6 +1191,7 @@ function renderDownloads(force = false) {
       addAction(t("pause"), "pause_download");
     if (key === "paused") addAction(t("resume"), "resume_download");
     if (key === "failed") addAction(t("retry"), "resume_download");
+    window.ADMTransfers?.actions(task, key, actions);
     if ((key === "paused" || key === "failed") && !isTorrent(task)) {
       const locateButton = document.createElement("button");
       locateButton.className = "task-action";
@@ -1460,7 +1461,7 @@ function translate() {
 }
 
 const warnedFacebookRecordingFallbacks = new Set();
-const aiNotifiedFailures = new Set();
+
 async function refreshDownloads() {
   try {
     const ticket = downloadListState.beginRead();
@@ -1469,20 +1470,18 @@ async function refreshDownloads() {
     const accepted = downloadListState.acceptRead(ticket, refreshed);
     if (!accepted) return;
     downloads = accepted;
+    const currentFallbacks = new Set();
     for (const task of downloads) {
       const failure = typeof task.state === "object" ? task.state.failed?.message : null;
-      if (!failure) continue;
-      if (failure === "facebook_direct_download_unavailable_use_recording"
-          && !warnedFacebookRecordingFallbacks.has(task.id)) {
+      if (failure !== "facebook_direct_download_unavailable_use_recording") continue;
+      currentFallbacks.add(task.id);
+      if (!warnedFacebookRecordingFallbacks.has(task.id)) {
         warnedFacebookRecordingFallbacks.add(task.id);
         window.alert(t("facebookRecordingFallback"));
       }
-      if (!aiNotifiedFailures.has(task.id)) {
-        aiNotifiedFailures.add(task.id);
-        window.dispatchEvent(new CustomEvent("apocalipse-task-failed", {
-          detail: { id: task.id, source: task.source, message: failure },
-        }));
-      }
+    }
+    for (const id of warnedFacebookRecordingFallbacks) {
+      if (!currentFallbacks.has(id)) warnedFacebookRecordingFallbacks.delete(id);
     }
     const ids = new Set(downloads.map((task) => task.id));
     for (const id of selectedIds) if (!ids.has(id)) selectedIds.delete(id);
@@ -2001,6 +2000,7 @@ document.querySelectorAll("#add").forEach(
 );
 const selectLanguage = (language) => {
   locale = ["en", "pt-BR", "zh-CN"].includes(language) ? language : "en";
+  window.ADMTransfers?.translate();
   localStorage.setItem("apocalipse.language", locale);
   translate();
   window.dispatchEvent(new CustomEvent("apocalipse-language-changed", { detail: { language: locale } }));
@@ -2965,6 +2965,7 @@ document.querySelector("#enqueue").onclick = async () => {
           autoExtract,
         })
       : await invoke("enqueue_download", {
+        expectedSha256: document.querySelector("#transfer-sha").value.trim() || null,
         url: url.value,
         destinationDirectory: document.querySelector("#destination").value,
         fileName: chosenFileName,
@@ -2995,6 +2996,7 @@ document.querySelector("#enqueue").onclick = async () => {
     acceptEnqueuedTask(acceptedTask);
     renderDownloads();
     dialog.close();
+    document.querySelector("#transfer-sha").value = "";
     url.value = "";
     document.querySelector("#mirrors").value = "";
     document.querySelector("#priority").value = "0";

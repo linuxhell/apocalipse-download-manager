@@ -1,5 +1,23 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod queue;
+use queue::*;
+mod settings;
+use settings::*;
+mod file_operations;
+use file_operations::*;
+mod scheduler;
+use scheduler::*;
+mod system_integration;
+use system_integration::*;
+mod browser_bridge;
+use browser_bridge::*;
+mod torrent_manager;
+use torrent_manager::*;
+mod media_manager;
+use media_manager::*;
+mod download_manager;
+use download_manager::*;
 mod advanced_transports;
 mod appimage_portable;
 mod audio_conversion;
@@ -15,6 +33,7 @@ mod runtime_health;
 mod thumbnail_cache;
 mod tiktok_preview;
 mod transfer_parts;
+mod transfer_policy;
 mod transfer_speed;
 mod xtreme;
 
@@ -221,6 +240,8 @@ fn host_rule_vault_account(pattern: &str) -> String {
 }
 
 struct AppState {
+    recovery: Vec<serde_json::Value>,
+    transfer_stats: Mutex<HashMap<DownloadId, serde_json::Value>>,
     queue: Mutex<Vec<DownloadTask>>,
     queue_path: PathBuf,
     queue_store: apocalipse_core::queue_store::QueueStore,
@@ -379,6 +400,8 @@ fn requires_native_http_compatibility(url: &str) -> bool {
 
 #[derive(Clone, Deserialize, Serialize)]
 struct UserSettings {
+    #[serde(default)]
+    transfer_policy: transfer_policy::Policy,
     download_directory: Option<PathBuf>,
     #[serde(default)]
     capture_clipboard: bool,
@@ -524,6 +547,7 @@ fn default_link_password() -> String {
 impl Default for UserSettings {
     fn default() -> Self {
         Self {
+            transfer_policy: Default::default(),
             download_directory: None,
             capture_clipboard: false,
             max_active_downloads: default_max_active(),
@@ -5558,39 +5582,6 @@ fn read_json_state_file<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T
     }
 }
 
-fn load_queue(
-    store: &apocalipse_core::queue_store::QueueStore,
-) -> Result<Vec<DownloadTask>, String> {
-    let mut queue = store.load().map_err(|error| error.to_string())?;
-    let mut recovered = false;
-    for task in &mut queue {
-        if matches!(
-            task.state,
-            DownloadState::Downloading | DownloadState::Inspecting | DownloadState::Verifying
-        ) {
-            // Workers do not survive a process restart. Keep the partial data
-            // and persisted xtreme GID, but present the task as paused
-            // until the user resumes it (or the scheduler explicitly queues it).
-            task.state = DownloadState::Paused;
-            task.download_speed = Some(0);
-            task.upload_speed = Some(0);
-            recovered = true;
-        }
-    }
-    if recovered {
-        store.save(&queue).map_err(|error| error.to_string())?;
-    }
-    Ok(queue)
-}
-
-fn restored_xtreme_task_map(queue: &[DownloadTask]) -> HashMap<DownloadId, String> {
-    queue
-        .iter()
-        .filter(|task| task.state != DownloadState::Completed)
-        .filter_map(|task| task.xtreme_gid.clone().map(|gid| (task.id, gid)))
-        .collect()
-}
-
 fn copy_directory_if_missing(source: &Path, destination: &Path) {
     if !source.is_dir() || destination.exists() {
         return;
@@ -5649,135 +5640,6 @@ fn portable_data_directory<R: tauri::Runtime>(
     }
     copy_directory_if_missing(&legacy.join("logs"), &directory.join("logs"));
     Ok(directory)
-}
-
-fn save_queue(state: &AppState, queue: &[DownloadTask]) -> Result<(), String> {
-    let result = state
-        .queue_store
-        .save(queue)
-        .map_err(|error| error.to_string());
-    record_persistence_result(state, "queue", &result);
-    state.diagnostics.record("queue.persisted", if result.is_ok() { "INFO" } else { "ERROR" }, None, None,
-        serde_json::json!({"ok":result.is_ok(),"taskCount":queue.len(),"taskRefs":queue.iter().take(24).map(|t|t.id.to_string()).collect::<Vec<_>>(),"truncated":queue.len()>24}));
-    result
-}
-
-fn record_persistence_result(state: &AppState, component: &str, result: &Result<(), String>) {
-    state.runtime_health.persistence(component, result);
-    if let Err(error) = result {
-        diagnostic_log(
-            state,
-            "ERROR",
-            "persistence.save_failed",
-            &format!("component={component} error={error}"),
-        );
-    }
-}
-
-// Background state changes may continue, but every failure is recorded by save_queue.
-fn save_queue_in_background(state: &AppState, queue: &[DownloadTask]) {
-    if save_queue(state, queue).is_err() {
-        state.diagnostics.record(
-            "queue.persistence_degraded",
-            "ERROR",
-            None,
-            None,
-            serde_json::json!({"reason":"save_failed","retry":"next_state_change"}),
-        );
-    }
-}
-
-fn migrate_xtreme_release_repo(settings: &mut UserSettings) {
-    if legacy_engine::retired_repository(&settings.xtreme_release_repo) {
-        settings.xtreme_release_repo = default_xtreme_release_repo();
-    }
-}
-
-fn load_settings(path: &Path) -> Result<UserSettings, String> {
-    let mut settings: UserSettings = read_json_state_file(path).unwrap_or_default();
-    migrate_xtreme_release_repo(&mut settings);
-    for share in &mut settings.link_shares {
-        if let Ok(metadata) = fs::metadata(&share.path) {
-            share.directory = metadata.is_dir();
-        }
-    }
-    hydrate_and_migrate_secrets(&mut settings)?;
-    write_settings(path, &settings)?;
-    Ok(settings)
-}
-
-fn migrate_secret(account: &str, in_memory: &mut String) -> Result<(), String> {
-    if let Some(secret) = vault_load(account)? {
-        in_memory.zeroize();
-        *in_memory = secret;
-        return Ok(());
-    }
-    vault_store_verified(account, in_memory)
-}
-
-fn hydrate_and_migrate_secrets(settings: &mut UserSettings) -> Result<(), String> {
-    migrate_secret(VAULT_BRIDGE_TOKEN, &mut settings.bridge_token)?;
-    migrate_secret(VAULT_LINK_PASSWORD, &mut settings.link_password)?;
-    if settings.link_password.len() < 24 {
-        settings.link_password.zeroize();
-        settings.link_password = default_link_password();
-        vault_store_verified(VAULT_LINK_PASSWORD, &settings.link_password)?;
-    }
-
-    if let Some(mut legacy) = settings.proxy_password.take() {
-        if vault_load(VAULT_PROXY_PASSWORD)?.is_none() {
-            vault_store_verified(VAULT_PROXY_PASSWORD, &legacy)?;
-        }
-        legacy.zeroize();
-    }
-    settings.proxy_password = vault_load(VAULT_PROXY_PASSWORD)?;
-
-    for credential in &mut settings.legacy_website_credentials {
-        let account = website_vault_account(&credential.host);
-        let secret = vault_load(&account)?.unwrap_or_else(|| credential.password.clone());
-        if !secret.is_empty()
-            && !settings
-                .host_rules
-                .iter()
-                .any(|rule| rule.pattern == credential.host)
-        {
-            vault_store_verified(&host_rule_vault_account(&credential.host), &secret)?;
-            settings.host_rules.push(HostRule {
-                pattern: credential.host.clone(),
-                username: Some(credential.username.clone()),
-                password: secret,
-                user_agent: None,
-                connections: None,
-                bandwidth_limit: None,
-            });
-        }
-        let _ = vault_delete(&account);
-        credential.password.zeroize();
-    }
-    settings.legacy_website_credentials.clear();
-    for rule in &mut settings.host_rules {
-        let account = host_rule_vault_account(&rule.pattern);
-        if !rule.password.is_empty() && vault_load(&account)?.is_none() {
-            vault_store_verified(&account, &rule.password)?;
-        }
-        rule.password.zeroize();
-        rule.password = vault_load(&account)?.unwrap_or_default();
-    }
-    Ok(())
-}
-
-fn write_settings(path: &Path, settings: &UserSettings) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    let data = serde_json::to_vec_pretty(settings).map_err(|error| error.to_string())?;
-    write_file_atomically(path, &data).map_err(|error| error.to_string())
-}
-
-fn save_settings(state: &AppState, settings: &UserSettings) -> Result<(), String> {
-    let result = write_settings(&state.settings_path, settings);
-    record_persistence_result(state, "settings", &result);
-    result
 }
 
 fn update_capacity_estimate(
@@ -6078,557 +5940,6 @@ fn update_task(
     }
 }
 
-async fn run_adaptive_social_download(
-    app: tauri::AppHandle,
-    id: DownloadId,
-    task: DownloadTask,
-    mut cancellation: oneshot::Receiver<()>,
-) {
-    let Some(audio_url) = task.companion_audio_url.clone() else {
-        return;
-    };
-    update_task(&app, id, true, |item| {
-        item.state = DownloadState::Downloading;
-        item.progress_percent = Some(0.0);
-        item.resume_supported = Some(false);
-    });
-    let state = app.state::<AppState>();
-    let ffmpeg = state
-        .settings
-        .lock()
-        .map(|settings| {
-            configured_tool(
-                &settings.ffmpeg_path,
-                if cfg!(windows) {
-                    "ffmpeg.exe"
-                } else {
-                    "ffmpeg"
-                },
-            )
-        })
-        .unwrap_or_else(|_| {
-            PathBuf::from(if cfg!(windows) {
-                "ffmpeg.exe"
-            } else {
-                "ffmpeg"
-            })
-        });
-    let identity = state
-        .request_identities
-        .lock()
-        .ok()
-        .and_then(|items| items.get(&id).cloned());
-    let user_agent = identity
-        .as_ref()
-        .and_then(|value| value.user_agent.as_deref())
-        .unwrap_or(
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/152.0.0.0 Safari/537.36",
-        );
-    let mut headers = String::new();
-    if let Some(referer) = task.referer.as_deref() {
-        headers.push_str(&format!("Referer: {referer}\r\n"));
-    }
-    if let Some(cookie) = identity
-        .as_ref()
-        .and_then(|value| value.cookie_header.as_deref())
-    {
-        headers.push_str(&format!("Cookie: {cookie}\r\n"));
-    }
-    let temporary = task
-        .destination
-        .with_file_name(format!(".{id}.apocalipse-muxing.mp4"));
-    let _ = fs::remove_file(&temporary);
-    diagnostic_log(
-        &state,
-        "INFO",
-        "adaptive_media.mux_start",
-        &format!(
-            "task={id} video={} audio={} destination={}",
-            redact_url(&task.source),
-            redact_url(&audio_url),
-            task.destination.display()
-        ),
-    );
-    let mut command = tokio::process::Command::new(ffmpeg);
-    command.args(["-y", "-loglevel", "warning", "-user_agent", user_agent]);
-    if !headers.is_empty() {
-        command.args(["-headers", &headers]);
-    }
-    command.arg("-i").arg(&task.source);
-    command.args(["-user_agent", user_agent]);
-    if !headers.is_empty() {
-        command.args(["-headers", &headers]);
-    }
-    command
-        .arg("-i")
-        .arg(&audio_url)
-        .args([
-            "-map",
-            "0:v:0",
-            "-map",
-            "1:a:0",
-            "-c:v",
-            "copy",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "192k",
-            "-movflags",
-            "+faststart",
-        ])
-        .arg(&temporary)
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        command.as_std_mut().creation_flags(0x08000000);
-    }
-    let result = match command.spawn() {
-        Ok(mut child) => {
-            let stderr = child
-                .stderr
-                .take()
-                .map(|stream| tauri::async_runtime::spawn(read_process_tail(stream, None)));
-            let status = tokio::select! {
-                biased;
-                _ = &mut cancellation => { let _ = child.kill().await; None }
-                value = child.wait() => value.ok(),
-            };
-            let error_text = match stderr {
-                Some(output) => {
-                    String::from_utf8_lossy(&output.await.unwrap_or_default()).into_owned()
-                }
-                None => String::new(),
-            };
-            match status {
-                Some(status) if status.success() && temporary.is_file() => {
-                    fs::rename(&temporary, &task.destination).map_err(|error| error.to_string())
-                }
-                Some(status) => Err(external_error_detail(&error_text, status.code())),
-                None => Err("cancelled".to_owned()),
-            }
-        }
-        Err(error) => Err(format!("ffmpeg_unavailable: {error}")),
-    };
-    let _ = fs::remove_file(&temporary);
-    match result {
-        Ok(()) => {
-            let size = fs::metadata(&task.destination)
-                .map(|value| value.len())
-                .unwrap_or_default();
-            diagnostic_log(
-                &state,
-                "INFO",
-                "adaptive_media.mux_completed",
-                &format!("task={id} bytes={size}"),
-            );
-            update_task(&app, id, true, |item| {
-                item.received = size;
-                item.total = Some(size);
-                item.progress_percent = Some(100.0);
-                item.state = DownloadState::Completed;
-                item.completed_at = Some(epoch_seconds());
-            });
-        }
-        Err(message) if message == "cancelled" => {
-            update_task(&app, id, true, |item| item.state = DownloadState::Paused);
-        }
-        Err(message) => {
-            diagnostic_log(
-                &state,
-                "ERROR",
-                "adaptive_media.mux_failed",
-                &format!("task={id} error={message}"),
-            );
-            update_task(&app, id, true, |item| {
-                item.state = DownloadState::Failed { message }
-            });
-        }
-    }
-    if let Ok(mut workers) = state.workers.lock() {
-        workers.remove(&id);
-    }
-    start_next_queued(&app);
-}
-
-async fn run_download(
-    app: tauri::AppHandle,
-    id: DownloadId,
-    mut request: DownloadRequest,
-    mirrors: Vec<String>,
-    mut cancellation: oneshot::Receiver<()>,
-) {
-    diagnostic_log(
-        &app.state::<AppState>(),
-        "INFO",
-        "http.start",
-        &format!("task={id} url={}", redact_url(&request.url)),
-    );
-    log_network_route(&app.state::<AppState>(), &id.to_string(), "NativeHttp").await;
-    let audio_job = match audio_conversion::prepare(&app, id) {
-        Ok(job) => job,
-        Err(error) => {
-            update_task(&app, id, true, |task| {
-                task.state = DownloadState::Failed { message: error }
-            });
-            if let Ok(mut workers) = app.state::<AppState>().workers.lock() {
-                workers.remove(&id);
-            }
-            start_next_queued(&app);
-            return;
-        }
-    };
-    if let Some(job) = &audio_job {
-        request.destination = job.source.clone();
-        if job.source.is_file() {
-            update_task(&app, id, true, |task| task.state = DownloadState::Verifying);
-            let result = tokio::select! {
-                _ = &mut cancellation => return,
-                result = audio_conversion::convert(job) => result,
-            };
-            update_task(&app, id, true, |task| match result {
-                Ok(bytes) => {
-                    task.state = DownloadState::Completed;
-                    task.received = bytes;
-                    task.total = Some(bytes);
-                    task.progress_percent = Some(100.0);
-                    task.completed_at = Some(epoch_seconds());
-                    task.download_speed = Some(0);
-                    task.sha256 = None;
-                    task.integrity_verified = false;
-                }
-                Err(message) => task.state = DownloadState::Failed { message },
-            });
-            if let Ok(mut workers) = app.state::<AppState>().workers.lock() {
-                workers.remove(&id);
-            }
-            start_next_queued(&app);
-            return;
-        }
-    }
-
-    update_task(&app, id, true, |task| {
-        task.state = DownloadState::Inspecting;
-        task.download_speed = Some(0);
-        task.upload_speed = Some(0);
-    });
-    let network = app
-        .state::<AppState>()
-        .settings
-        .lock()
-        .ok()
-        .map(|settings| {
-            let proxy = settings.proxy_enabled.then(|| {
-                (
-                    settings.proxy_url.clone(),
-                    settings.proxy_username.clone(),
-                    settings.proxy_password.clone(),
-                )
-            });
-            let dns = if settings.dns_enabled {
-                settings.dns_servers.clone()
-            } else {
-                Vec::new()
-            };
-            (proxy, dns)
-        });
-    let request_host = host_from_url(&request.url);
-    let mut previous_perf_rate: Option<u64> = None;
-    let mut sustainable_peak = 0_u64;
-    let mut completed_ok = false;
-    let build_engine = |network: &Option<(
-        Option<(Option<String>, Option<String>, Option<String>)>,
-        Vec<std::net::IpAddr>,
-    )>| match network {
-        Some((proxy, dns)) => {
-            let (url, username, password) = proxy.clone().unwrap_or_default();
-            DownloadEngine::with_network(
-                url.as_deref(),
-                username.as_deref(),
-                password.as_deref(),
-                dns,
-            )
-        }
-        None => DownloadEngine::new(),
-    };
-    let engine = match build_engine(&network) {
-        Ok(engine) => engine,
-        Err(error) => {
-            diagnostic_log(
-                &app.state::<AppState>(),
-                "ERROR",
-                "http.engine",
-                &format!("task={id} error={error}"),
-            );
-            update_task(&app, id, true, |task| {
-                task.state = DownloadState::Failed {
-                    message: error.to_string(),
-                }
-            });
-            return;
-        }
-    };
-    let (events, mut receiver) = mpsc::channel(64);
-    let retry_request = request.clone();
-    let retry_mirrors = mirrors.clone();
-    let mut download = Box::pin(download_with_mirrors(engine, request, mirrors, events));
-    let mut was_cancelled = false;
-    let mut active_connections = 1_usize;
-    let mut perf_last_at = Instant::now();
-    let mut perf_last_bytes = 0_u64;
-    // 429 from the remote host is near-certain to be transient (the host's own
-    // request-rate policy, not a problem with this download), and some hosts
-    // trip it on their own: uupdump.net's get.php can rate-limit the real
-    // download request if the browser extension's own prehook probe of the
-    // same URL moments earlier counted against the same window. Previously
-    // this left the task sitting in Failed until a person clicked retry by
-    // hand - often succeeding instantly once the host's window passed, which
-    // a short backoff can just as well wait out automatically.
-    let mut rate_limit_retries_remaining: u8 = 3;
-    loop {
-        tokio::select! {
-            biased;
-            _ = &mut cancellation => {
-                was_cancelled = true;
-                break;
-            },
-            result = &mut download => {
-                match result {
-                    Ok(()) => {
-                        let converted_bytes = if let Some(job) = &audio_job {
-                            update_task(&app, id, true, |task| { task.state = DownloadState::Verifying; task.download_speed = Some(0); });
-                            let conversion = tokio::select! {
-                                _ = &mut cancellation => { was_cancelled = true; break; },
-                                result = audio_conversion::convert(job) => result,
-                            };
-                            match conversion {
-                                Ok(bytes) => Some(bytes),
-                                Err(error) => {
-                                    update_task(&app, id, true, |task| task.state = DownloadState::Failed { message: error });
-                                    break;
-                                }
-                            }
-                        } else { None };
-                        completed_ok = true;
-                        diagnostic_log(&app.state::<AppState>(), "INFO", "http.completed", &format!("task={id}"));
-                        update_task(&app, id, true, |task| {
-                            task.state = DownloadState::Completed;
-                            if let Some(bytes) = converted_bytes { task.received = bytes; task.total = Some(bytes); task.progress_percent = Some(100.0); task.sha256 = None; task.integrity_verified = false; }
-                            task.download_speed = Some(0);
-                            task.upload_speed = Some(0);
-                            task.completed_at = Some(epoch_seconds());
-                        });
-                        maybe_auto_extract_completed(&app, id);
-                    },
-                    Err(error) => {
-                        let is_rate_limited = is_rate_limited_error(&error);
-                        if is_rate_limited && rate_limit_retries_remaining > 0 {
-                            rate_limit_retries_remaining -= 1;
-                            diagnostic_log(&app.state::<AppState>(), "WARN", "http.rate_limited_retry", &format!("task={id} error={error} retries_remaining={rate_limit_retries_remaining}"));
-                            tokio::select! {
-                                biased;
-                                _ = &mut cancellation => {
-                                    was_cancelled = true;
-                                    break;
-                                }
-                                _ = tokio::time::sleep(Duration::from_secs(8)) => {}
-                            }
-                            let (retry_events, retry_receiver) = mpsc::channel(64);
-                            receiver = retry_receiver;
-                            let retry_engine = match build_engine(&network) {
-                                Ok(engine) => engine,
-                                Err(error) => {
-                                    diagnostic_log(&app.state::<AppState>(), "ERROR", "http.engine", &format!("task={id} error={error}"));
-                                    update_task(&app, id, true, |task| {
-                                        task.state = DownloadState::Failed { message: error.to_string() }
-                                    });
-                                    break;
-                                }
-                            };
-                            download = Box::pin(download_with_mirrors(retry_engine, retry_request.clone(), retry_mirrors.clone(), retry_events));
-                            continue;
-                        }
-                        diagnostic_log(&app.state::<AppState>(), "ERROR", "http.failed", &format!("task={id} error={error}"));
-                        update_task(&app, id, true, |task| {
-                            task.state = DownloadState::Failed { message: error.to_string() };
-                            task.download_speed = Some(0);
-                            task.upload_speed = Some(0);
-                        });
-                    },
-                }
-                break;
-            }
-            event = receiver.recv() => match event {
-                Some(DownloadEvent::Started { resumed_at, total, connections, resume_supported }) => {
-                    active_connections = connections;
-                    perf_last_at = Instant::now();
-                    perf_last_bytes = resumed_at;
-                    diagnostic_log(&app.state::<AppState>(), "INFO", "http.mode", &format!("task={id} connections={connections} segmented={}", connections > 1));
-                    app.state::<AppState>().diagnostics.record(
-                        "http.transfer_started",
-                        "INFO",
-                        None,
-                        Some(&id.to_string()),
-                        serde_json::json!({
-                            "resumedBytes": resumed_at,
-                            "totalBytes": total,
-                            "activeConnections": connections,
-                            "resumeSupported": resume_supported,
-                            "mode": if connections > 1 { "segmented" } else { "single" }
-                        }),
-                    );
-                    update_task(&app, id, true, |task| {
-                        task.state = DownloadState::Downloading;
-                        task.received = resumed_at;
-                        task.total = total;
-                        task.download_speed = Some(0);
-                        task.upload_speed = Some(0);
-                        task.resume_supported = Some(resume_supported);
-                    });
-                },
-                Some(DownloadEvent::Progress { received, total }) => {
-                    update_task(&app, id, false, |task| {
-                        task.received = received;
-                        task.total = total;
-                    });
-                    let elapsed = perf_last_at.elapsed();
-                    if elapsed >= Duration::from_millis(350) {
-                        let elapsed_ms = elapsed.as_millis() as u64;
-                        let interval_bytes = received.saturating_sub(perf_last_bytes);
-                        let bytes_per_second = if elapsed_ms > 0 {
-                            interval_bytes.saturating_mul(1000) / elapsed_ms
-                        } else {
-                            0
-                        };
-                        if let Some(previous) = previous_perf_rate {
-                            sustainable_peak = sustainable_peak.max(previous.min(bytes_per_second));
-                        }
-                        previous_perf_rate = Some(bytes_per_second);
-                        update_task(&app, id, false, |task| {
-                            task.download_speed = Some(bytes_per_second);
-                        });
-                        app.state::<AppState>().diagnostics.record(
-                            "http.performance_sample",
-                            "INFO",
-                            None,
-                            Some(&id.to_string()),
-                            serde_json::json!({
-                                "receivedBytes": received,
-                                "totalBytes": total,
-                                "intervalBytes": interval_bytes,
-                                "intervalMs": elapsed_ms,
-                                "bytesPerSecond": bytes_per_second,
-                                "displayBytesPerSecond": bytes_per_second,
-                                "speedSource": "native-http",
-                                "activeConnections": active_connections
-                            }),
-                        );
-                        perf_last_at = Instant::now();
-                        perf_last_bytes = received;
-                    }
-                },
-                Some(DownloadEvent::Diagnostic { event, detail }) => {
-                    if event == "http.connection_admission" {
-                        if let Some(connections) = detail
-                            .get("admittedConnections")
-                            .and_then(serde_json::Value::as_u64)
-                        {
-                            active_connections = connections.max(1) as usize;
-                        }
-                    }
-                    app.state::<AppState>().diagnostics.record(
-                        event,
-                        "INFO",
-                        None,
-                        Some(&id.to_string()),
-                        detail,
-                    );
-                },
-                Some(DownloadEvent::Completed { bytes }) => update_task(&app, id, true, |task| {
-                    task.received = bytes;
-                    task.total = Some(bytes);
-                    task.download_speed = Some(0);
-                    task.upload_speed = Some(0);
-                    task.state = if audio_job.is_some() { DownloadState::Verifying } else { DownloadState::Completed };
-                    if audio_job.is_none() { task.completed_at = Some(epoch_seconds()); }
-                }),
-                None => break,
-            }
-        }
-    }
-    if completed_ok && sustainable_peak > 0 {
-        learn_http_capacity(
-            &app.state::<AppState>(),
-            request_host.as_deref(),
-            sustainable_peak,
-        );
-    }
-    if !was_cancelled {
-        if let Ok(mut workers) = app.state::<AppState>().workers.lock() {
-            workers.remove(&id);
-        }
-        start_next_queued(&app);
-    }
-}
-
-/// True only for an actual HTTP 429 response. Matching "429" anywhere in the
-/// error text also matched the request URL that reqwest embeds in every
-/// status error (`.../file-14290.zip`, `?id=4291`) and byte counts in
-/// `incomplete download: received 4290 of ...`, so an ordinary 404 or a
-/// truncated transfer was retried three times with 8 s waits.
-fn is_rate_limited_error(error: &anyhow::Error) -> bool {
-    error.chain().any(|cause| {
-        cause
-            .downcast_ref::<reqwest::Error>()
-            .and_then(reqwest::Error::status)
-            .is_some_and(|status| status == reqwest::StatusCode::TOO_MANY_REQUESTS)
-            || cause.to_string().contains("status 429 Too Many Requests")
-    })
-}
-
-async fn download_with_mirrors(
-    engine: DownloadEngine,
-    request: DownloadRequest,
-    mirrors: Vec<String>,
-    events: mpsc::Sender<DownloadEvent>,
-) -> anyhow::Result<()> {
-    let sources = engine.verified_sources(&request, &mirrors).await;
-    engine.download_from_sources(request, sources, events).await
-}
-
-async fn finalize_media_page_download(
-    app: &tauri::AppHandle,
-    id: DownloadId,
-    requested_destination: &Path,
-    work_directory: &Path,
-) -> Result<(), String> {
-    let workspace = work_directory.to_path_buf();
-    let requested = requested_destination.to_path_buf();
-    let (destination, size) = tokio::task::spawn_blocking(move || {
-        apocalipse_core::external_output::commit(&workspace, &requested)
-    })
-    .await
-    .map_err(|error| error.to_string())?
-    .map_err(|error| error.to_string())?;
-    update_task(app, id, true, |item| {
-        item.destination = destination.clone();
-        item.received = size;
-        item.total = Some(size);
-    });
-    diagnostic_log(
-        &app.state::<AppState>(),
-        "INFO",
-        "external.output_committed",
-        &format!(
-            "task={id} bytes={size} destination={}",
-            destination.display()
-        ),
-    );
-    Ok(())
-}
-
 fn epoch_seconds() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -6777,6 +6088,15 @@ fn xtreme_request_context(
         .unwrap_or_default();
     (
         xtreme::RequestContext {
+            ssh_host_key: settings
+                .transfer_policy
+                .server(&task.source)
+                .map(|s| s.fingerprint.clone()),
+            ssh_identity: settings
+                .transfer_policy
+                .server(&task.source)
+                .map(|s| s.identity.clone())
+                .filter(|s| !s.is_empty()),
             method: identity
                 .as_ref()
                 .map(|value| value.request_method.clone())
@@ -7108,6 +6428,14 @@ async fn run_xtreme_download(
             _ = interval.tick() => {
                 let mut status = match endpoint.status(&gid).await {
                     Ok(status) => {
+                        if let Some(stats)=&status.diagnostics {
+                            if let Ok(mut items)=state.transfer_stats.lock(){
+                                if items.len()>=256 && !items.contains_key(&id){
+                                    if let Some(key)=items.keys().copied().next(){items.remove(&key);}
+                                }
+                                items.insert(id,stats.clone());
+                            }
+                        }
                         status_failing_since = None;
                         status
                     }
@@ -7238,6 +6566,15 @@ async fn run_xtreme_download(
                 );
                 match status.status.as_str() {
                     "complete" => {
+                        if !is_bittorrent && task.metalink_descriptor.is_none() && !fs::symlink_metadata(&task.destination).is_ok_and(|m|m.is_file() && m.len()==status.total.max(status.downloaded)){
+                            update_task(&app,id,true,|item|{
+                                item.state=DownloadState::Failed{message:"xtreme_output_mismatch".into()};
+                                item.xtreme_gid=None;
+                            });
+                            let _=endpoint.remove_result(&gid).await;
+                            if let Ok(mut items)=state.xtreme_tasks.lock(){items.remove(&id);}
+                            break;
+                        }
                         if task.metalink_descriptor.is_some()
                             && !std::fs::symlink_metadata(&task.destination).is_ok_and(|metadata| {
                                 metadata.is_file()
@@ -9550,110 +8887,6 @@ fn media_extension(mime: &str) -> Option<&'static str> {
 
 // All queue producers must allocate and insert under the SAME queue lock.
 // A queued/paused/failed task owns its path even before an engine creates .part.
-fn destination_key(path: &Path) -> String {
-    let mut normalized = PathBuf::new();
-    for component in path.components() {
-        match component {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                normalized.pop();
-            }
-            other => normalized.push(other.as_os_str()),
-        }
-    }
-    let value = normalized.to_string_lossy().into_owned();
-    if cfg!(any(windows, target_os = "macos")) {
-        value.to_lowercase()
-    } else {
-        value
-    }
-}
-
-fn destination_exists(path: &Path) -> bool {
-    // Do not reuse dangling symlinks or paths we cannot inspect.
-    !matches!(fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
-}
-
-fn unique_destination_with_queue(
-    directory: &Path,
-    file_name: &str,
-    queue: &[DownloadTask],
-) -> Result<PathBuf, String> {
-    let reserved = queue
-        .iter()
-        .flat_map(|task| {
-            [
-                destination_key(&task.destination),
-                destination_key(&partial_path(&task.destination)),
-            ]
-        })
-        .collect::<HashSet<_>>();
-    let path = Path::new(file_name);
-    let stem = path
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .unwrap_or("download");
-    let extension = path.extension().and_then(|value| value.to_str());
-    for index in 0..10_000 {
-        let candidate_name = if index == 0 {
-            file_name.to_owned()
-        } else {
-            match extension {
-                Some(extension) => format!("{stem} ({index}).{extension}"),
-                None => format!("{stem} ({index})"),
-            }
-        };
-        let candidate = directory.join(candidate_name);
-        let partial = partial_path(&candidate);
-        if !reserved.contains(&destination_key(&candidate))
-            && !reserved.contains(&destination_key(&partial))
-            && !destination_exists(&candidate)
-            && !destination_exists(&partial)
-            && !destination_exists(&apocalipse_core::chunk_directory(&candidate))
-        {
-            return Ok(candidate);
-        }
-    }
-    // Never fall back to an unchecked name or silently discard its extension.
-    Err("download_destination_names_exhausted".to_owned())
-}
-
-fn unique_destination(directory: &Path, file_name: &str) -> Result<PathBuf, String> {
-    unique_destination_with_queue(directory, file_name, &[])
-}
-
-fn reserve_queued_task(
-    queue: &mut Vec<DownloadTask>,
-    task: &mut DownloadTask,
-    reject_active_duplicate: bool,
-) -> Result<(), String> {
-    if reject_active_duplicate {
-        let torrent_task = matches!(
-            classify_url(&task.source),
-            Some(DownloadKind::Torrent | DownloadKind::Magnet)
-        );
-        if let Some(existing) = queue.iter().find(|existing| {
-            existing.source == task.source
-                && (torrent_task
-                    || !matches!(
-                        existing.state,
-                        DownloadState::Completed | DownloadState::Failed { .. }
-                    ))
-        }) {
-            return Err(format!("duplicate_active_download:{}", existing.id));
-        }
-    }
-    let directory = task.destination.parent().unwrap_or_else(|| Path::new("."));
-    let file_name = task
-        .destination
-        .file_name()
-        .and_then(|value| value.to_str())
-        .ok_or_else(|| "invalid_file_name".to_owned())?;
-    task.destination = unique_destination_with_queue(directory, file_name, queue)?;
-    queue.push(task.clone());
-    Ok(())
-}
-
 #[tauri::command]
 fn suggest_download_name(url: String) -> String {
     suggested_download_name(&url)
@@ -9666,36 +8899,6 @@ fn list_downloads(state: State<'_, AppState>) -> Result<Vec<DownloadTask>, Strin
         .lock()
         .map(|queue| queue.clone())
         .map_err(|error| error.to_string())
-}
-
-fn reorder_queue_subset(queue: &mut [DownloadTask], ids: &[DownloadId]) -> Result<(), String> {
-    if ids.len() < 2 {
-        return Ok(());
-    }
-    let requested = ids.iter().cloned().collect::<HashSet<_>>();
-    if requested.len() != ids.len() {
-        return Err("duplicate_download_id_in_order".to_owned());
-    }
-    let positions = queue
-        .iter()
-        .enumerate()
-        .filter_map(|(index, task)| requested.contains(&task.id).then_some(index))
-        .collect::<Vec<_>>();
-    if positions.len() != ids.len() {
-        return Err("download_not_found".to_owned());
-    }
-    let tasks = queue
-        .iter()
-        .filter(|task| requested.contains(&task.id))
-        .map(|task| (task.id, task.clone()))
-        .collect::<HashMap<_, _>>();
-    for (position, id) in positions.into_iter().zip(ids.iter()) {
-        queue[position] = tasks
-            .get(id)
-            .cloned()
-            .ok_or_else(|| "download_not_found".to_owned())?;
-    }
-    Ok(())
 }
 
 #[tauri::command]
@@ -10140,163 +9343,6 @@ fn set_media_player(state: State<'_, AppState>, path: String) -> Result<(), Stri
     let mut settings = state.settings.lock().map_err(|error| error.to_string())?;
     settings.media_player_path = optional_path(path);
     save_settings(&state, &settings)
-}
-
-fn is_previewable_video_path(path: &Path) -> bool {
-    let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
-        return false;
-    };
-    let lower = name.to_ascii_lowercase();
-    let payload_name = lower.strip_suffix(".part").unwrap_or(&lower);
-    Path::new(payload_name)
-        .extension()
-        .and_then(|value| value.to_str())
-        .is_some_and(|extension| {
-            matches!(
-                extension,
-                "mp4"
-                    | "mkv"
-                    | "webm"
-                    | "avi"
-                    | "mov"
-                    | "m4v"
-                    | "ts"
-                    | "mp3"
-                    | "m4a"
-                    | "aac"
-                    | "flac"
-                    | "wav"
-                    | "ogg"
-                    | "opus"
-                    | "wma"
-            )
-        })
-}
-
-fn find_video_file(root: &Path, depth: usize) -> Option<PathBuf> {
-    if depth > 6 {
-        return None;
-    }
-    let mut best: Option<(u64, PathBuf)> = None;
-    for entry in fs::read_dir(root).ok()?.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            if let Some(candidate) = find_video_file(&path, depth + 1) {
-                if let Ok(metadata) = candidate.metadata() {
-                    let size = metadata.len();
-                    if best.as_ref().is_none_or(|(current, _)| size > *current) {
-                        best = Some((size, candidate));
-                    }
-                }
-            }
-        } else if is_previewable_video_path(&path) {
-            if let Ok(metadata) = path.metadata() {
-                let size = metadata.len();
-                if best.as_ref().is_none_or(|(current, _)| size > *current) {
-                    best = Some((size, path));
-                }
-            }
-        }
-    }
-    best.filter(|(size, _)| *size > 0).map(|(_, path)| path)
-}
-
-fn find_named_file(root: &Path, expected_name: &str, depth: usize) -> Option<PathBuf> {
-    if depth > 8 {
-        return None;
-    }
-    for entry in fs::read_dir(root).ok()?.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            if let Some(found) = find_named_file(&path, expected_name, depth + 1) {
-                return Some(found);
-            }
-        } else if path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.eq_ignore_ascii_case(expected_name))
-        {
-            return Some(path);
-        }
-    }
-    None
-}
-
-fn extract_zip_archive(bytes: &[u8], destination: &Path) -> Result<(), String> {
-    let cursor = std::io::Cursor::new(bytes);
-    let mut archive = zip::ZipArchive::new(cursor).map_err(|error| error.to_string())?;
-    for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).map_err(|error| error.to_string())?;
-        let Some(relative) = entry.enclosed_name() else {
-            return Err("release_archive_contains_unsafe_path".to_owned());
-        };
-        let target = destination.join(relative);
-        if entry.is_dir() {
-            fs::create_dir_all(&target).map_err(|error| error.to_string())?;
-            continue;
-        }
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-        }
-        let mut output = fs::File::create(&target).map_err(|error| error.to_string())?;
-        std::io::copy(&mut entry, &mut output).map_err(|error| error.to_string())?;
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn extract_tar_archive(bytes: &[u8], asset_name: &str, destination: &Path) -> Result<(), String> {
-    let archive_path = destination.join(asset_name);
-    fs::write(&archive_path, bytes).map_err(|error| error.to_string())?;
-    let listing = Command::new("tar")
-        .arg("-tf")
-        .arg(&archive_path)
-        .output()
-        .map_err(|error| error.to_string())?;
-    if !listing.status.success() {
-        return Err(String::from_utf8_lossy(&listing.stderr).trim().to_owned());
-    }
-    for entry in String::from_utf8_lossy(&listing.stdout).lines() {
-        let path = Path::new(entry);
-        if path.is_absolute()
-            || path.components().any(|component| {
-                matches!(
-                    component,
-                    std::path::Component::ParentDir | std::path::Component::Prefix(_)
-                )
-            })
-        {
-            return Err("release_archive_contains_unsafe_path".to_owned());
-        }
-    }
-    let status = Command::new("tar")
-        .arg("-xf")
-        .arg(&archive_path)
-        .arg("-C")
-        .arg(destination)
-        .status()
-        .map_err(|error| error.to_string())?;
-    let _ = fs::remove_file(&archive_path);
-    status
-        .success()
-        .then_some(())
-        .ok_or_else(|| "release_extraction_failed".to_owned())
-}
-
-fn extract_release_archive(
-    bytes: &[u8],
-    asset_name: &str,
-    destination: &Path,
-) -> Result<(), String> {
-    let lower = asset_name.to_ascii_lowercase();
-    if lower.ends_with(".zip") {
-        return extract_zip_archive(bytes, destination);
-    }
-    #[cfg(unix)]
-    if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") || lower.ends_with(".tar.xz") {
-        return extract_tar_archive(bytes, asset_name, destination);
-    }
-    Err(format!("unsupported_release_archive:{asset_name}"))
 }
 
 fn release_platform_architecture() -> Result<(&'static str, &'static str), String> {
@@ -11742,45 +10788,6 @@ async fn read_response_limited(
     Ok(bytes)
 }
 
-async fn fetch_torrent_file_bytes(state: &AppState, source: &str) -> Result<Vec<u8>, String> {
-    let (proxy_url, proxy_username, proxy_password, dns_servers) = state
-        .settings
-        .lock()
-        .map(|settings| {
-            (
-                settings
-                    .proxy_enabled
-                    .then(|| settings.proxy_url.clone())
-                    .flatten(),
-                settings.proxy_username.clone(),
-                settings.proxy_password.clone(),
-                if settings.dns_enabled {
-                    settings.dns_servers.clone()
-                } else {
-                    Vec::new()
-                },
-            )
-        })
-        .map_err(|error| error.to_string())?;
-    let client = DownloadEngine::network_client_builder(
-        proxy_url.as_deref(),
-        proxy_username.as_deref(),
-        proxy_password.as_deref(),
-        &dns_servers,
-    )
-    .map_err(|error| error.to_string())?
-    .build()
-    .map_err(|error| error.to_string())?;
-    let response = client
-        .get(source)
-        .send()
-        .await
-        .map_err(|error| error.to_string())?
-        .error_for_status()
-        .map_err(|error| error.to_string())?;
-    read_response_limited(response, 32 * 1024 * 1024, "torrent_file_payload_too_large").await
-}
-
 #[allow(clippy::too_many_arguments)]
 fn enqueue_download_impl(
     app: tauri::AppHandle,
@@ -11867,6 +10874,15 @@ fn enqueue_download_impl(
         .filter(|mirror| mirror.starts_with("https://") || mirror.starts_with("http://"))
         .take(32)
         .collect();
+    if let Some(hash) = expected_sha256.as_deref().filter(|h| !h.trim().is_empty()) {
+        if kind != DownloadKind::Http
+            || hash.trim().len() != 64
+            || !hash.trim().bytes().all(|b| b.is_ascii_hexdigit())
+            || context.as_ref().is_some_and(|c| c.audio_url.is_some())
+        {
+            return Err("invalid_direct_sha256".into());
+        }
+    }
     task.sha256 = expected_sha256
         .map(|value| value.trim().to_ascii_lowercase())
         .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()));
@@ -11944,6 +10960,14 @@ fn enqueue_download_impl(
             });
         }
     }
+    let policy = state
+        .settings
+        .lock()
+        .map_err(|e| e.to_string())?
+        .transfer_policy
+        .clone();
+    policy.apply(&mut task);
+    policy.preflight(&task, kind)?;
     let mut queue = state.queue.lock().map_err(|error| error.to_string())?;
     let mut identities = state
         .request_identities
@@ -12005,6 +11029,7 @@ async fn enqueue_download(
     bandwidth_limit: Option<u64>,
     connections_override: Option<usize>,
     auto_extract: Option<bool>,
+    expected_sha256: Option<String>,
     context: Option<DownloadContext>,
 ) -> Result<DownloadTask, String> {
     // Only for hosts that publish their own official mirror-selection
@@ -12038,16 +11063,9 @@ async fn enqueue_download(
         connections_override,
         auto_extract,
         None,
-        None,
+        expected_sha256,
         context,
     )
-}
-
-fn queued_task_for_start(queue: &[DownloadTask], id: DownloadId) -> Option<DownloadTask> {
-    queue
-        .iter()
-        .find(|item| item.id == id && item.state == DownloadState::Queued)
-        .cloned()
 }
 
 async fn run_metalink_manifest(
@@ -12296,329 +11314,6 @@ fn metalink_expanded_queue(
         reserve_queued_task(&mut next, &mut child, false)?;
     }
     Ok(next)
-}
-
-fn start_download(
-    app: &tauri::AppHandle,
-    state: &AppState,
-    task: DownloadTask,
-    kind: DownloadKind,
-) -> Result<(), String> {
-    // A scheduler snapshot may outlive removal. Register only a task still queued.
-    let queue = state.queue.lock().map_err(|error| error.to_string())?;
-    let Some(task) = queued_task_for_start(&queue, task.id) else {
-        return Ok(());
-    };
-    let mut workers = state.workers.lock().map_err(|error| error.to_string())?;
-    if workers.contains_key(&task.id) {
-        return Err("download_already_running".to_owned());
-    }
-    let limits = state
-        .settings
-        .lock()
-        .map_err(|error| error.to_string())?
-        .clone();
-    if workers.len() >= limits.max_active_downloads.clamp(1, 20) {
-        return Ok(());
-    }
-    let (cancel, cancelled) = oneshot::channel();
-    workers.insert(task.id, cancel);
-    drop(workers);
-    drop(queue);
-    diagnostic_log(
-        state,
-        "INFO",
-        "task.dispatched",
-        &format!("task={} engine={kind:?}", task.id),
-    );
-    if task.metalink_descriptor.is_some() {
-        if limits.dns_enabled {
-            update_task(app, task.id, true, |item| {
-                item.state = DownloadState::Failed {
-                    message: "metalink_custom_dns_unsupported".to_owned(),
-                };
-            });
-            release_worker_slot(app, task.id);
-        } else {
-            tauri::async_runtime::spawn(run_xtreme_download(
-                app.clone(),
-                task.id,
-                task,
-                DownloadKind::Http,
-                cancelled,
-            ));
-        }
-        return Ok(());
-    }
-    if kind == DownloadKind::Metalink {
-        tauri::async_runtime::spawn(run_metalink_manifest(app.clone(), task.id, task, cancelled));
-        return Ok(());
-    }
-    if kind == DownloadKind::Http && task.companion_audio_url.is_some() {
-        tauri::async_runtime::spawn(run_adaptive_social_download(
-            app.clone(),
-            task.id,
-            task,
-            cancelled,
-        ));
-        return Ok(());
-    }
-    if matches!(kind, DownloadKind::Torrent | DownloadKind::Magnet) {
-        diagnostic_log(
-            state,
-            "INFO",
-            "xtreme.dispatched",
-            &format!("task={} engine={kind:?}", task.id),
-        );
-        tauri::async_runtime::spawn(run_xtreme_download(
-            app.clone(),
-            task.id,
-            task,
-            kind,
-            cancelled,
-        ));
-        return Ok(());
-    }
-    let special_http_request = kind == DownloadKind::Http
-        && state
-            .request_identities
-            .lock()
-            .ok()
-            .and_then(|items| items.get(&task.id).cloned())
-            .is_some_and(|identity| {
-                !identity.request_method.eq_ignore_ascii_case("GET")
-                    || identity
-                        .request_body
-                        .as_deref()
-                        .is_some_and(|body| !body.is_empty())
-            });
-    let xtreme_http_network_compatible =
-        !limits.dns_enabled && (!limits.proxy_enabled || xtreme_http_proxy_url(&limits).is_some());
-    let needs_native_integrity = native_http_integrity_route(&task);
-    let native_http_compatibility = kind == DownloadKind::Http
-        && (requires_native_http_compatibility(&task.source)
-            || special_http_request
-            || !xtreme_http_network_compatible
-            || needs_native_integrity
-            || audio_conversion::format(task.format_selection.as_deref()).is_some());
-    if native_http_compatibility {
-        diagnostic_log(
-            state,
-            "INFO",
-            "http.native_compatibility_route",
-            &format!(
-                "task={} reason={} host={}",
-                task.id,
-                if needs_native_integrity {
-                    "mirrors_or_sha256"
-                } else {
-                    "xtreme_rpc_compatibility"
-                },
-                host_from_url(&task.source).unwrap_or_default()
-            ),
-        );
-    }
-    if !native_http_compatibility && matches!(kind, DownloadKind::Http | DownloadKind::Ftp) {
-        diagnostic_log(
-            state,
-            "INFO",
-            "xtreme.dispatched",
-            &format!("task={} engine={kind:?}", task.id),
-        );
-        tauri::async_runtime::spawn(run_xtreme_download(
-            app.clone(),
-            task.id,
-            task,
-            kind,
-            cancelled,
-        ));
-        return Ok(());
-    }
-    if kind == DownloadKind::Http {
-        let identity = state
-            .request_identities
-            .lock()
-            .ok()
-            .and_then(|items| items.get(&task.id).cloned());
-        let configured_connections =
-            if limits.adaptive_efficiency && limits.max_active_downloads <= 3 && task.priority >= 0
-            {
-                limits.connections_per_download.max(16)
-            } else {
-                limits.connections_per_download
-            };
-        let host_rule = host_rule_for_url(&limits, &task.source).cloned();
-        let connections = task
-            .connections_override
-            .or_else(|| host_rule.as_ref().and_then(|rule| rule.connections))
-            .unwrap_or_else(|| configured_connections.clamp(1, 32))
-            .clamp(1, 32);
-        let mut headers = Vec::new();
-        if let Some(referer) = task.referer.as_ref() {
-            headers.push(("Referer".to_owned(), referer.clone()));
-        }
-        if let Some(user_agent) = host_rule
-            .as_ref()
-            .and_then(|rule| rule.user_agent.as_ref())
-            .or(limits.user_agent.as_ref())
-            .or_else(|| identity.as_ref().and_then(|item| item.user_agent.as_ref()))
-        {
-            headers.push(("User-Agent".to_owned(), user_agent.clone()));
-        }
-        if let Some(cookie) = identity
-            .as_ref()
-            .and_then(|item| item.cookie_header.as_ref())
-        {
-            headers.push(("Cookie".to_owned(), cookie.clone()));
-        }
-        if let Some(content_type) = identity
-            .as_ref()
-            .and_then(|item| item.request_content_type.as_ref())
-        {
-            headers.push(("Content-Type".to_owned(), content_type.clone()));
-        }
-        if let Some(credential) =
-            effective_credential_for_download(&limits, &task.source, task.referer.as_deref())
-        {
-            let basic = BASE64.encode(format!("{}:{}", credential.username, credential.password));
-            headers.push(("Authorization".to_owned(), format!("Basic {basic}")));
-        }
-        let mirrors = task.mirrors.clone();
-        let capacity_host = host_from_url(&task.source);
-        let host_capacity_hint_bps = capacity_host
-            .as_ref()
-            .and_then(|host| limits.http_host_capacities.get(host))
-            .map(|estimate| estimate.bytes_per_second)
-            .filter(|value| *value > 0);
-        let network_capacity_hint_bps = (limits.http_global_capacity.bytes_per_second > 0)
-            .then_some(limits.http_global_capacity.bytes_per_second);
-        let request = DownloadRequest {
-            url: task.source,
-            destination: task.destination,
-            overwrite: false,
-            connections,
-            adaptive_connections: task.connections_override.is_none()
-                && host_rule
-                    .as_ref()
-                    .and_then(|rule| rule.connections)
-                    .is_none(),
-            network_capacity_hint_bps,
-            host_capacity_hint_bps,
-            method: identity
-                .as_ref()
-                .map(|item| item.request_method.clone())
-                .unwrap_or_else(|| "GET".to_owned()),
-            body: identity.and_then(|item| item.request_body.map(String::into_bytes)),
-            headers,
-            expected_size: task.expected_size,
-            expected_sha256: task.sha256.clone(),
-            limiters: {
-                let mut limiters = vec![state.global_bandwidth_limiter.clone()];
-                let task_limiter =
-                    state
-                        .download_bandwidth_limiters
-                        .lock()
-                        .ok()
-                        .and_then(|mut items| {
-                            let limit = task
-                                .bandwidth_limit
-                                .or_else(|| {
-                                    host_rule.as_ref().and_then(|rule| rule.bandwidth_limit)
-                                })
-                                .unwrap_or_default();
-                            if limit == 0 {
-                                items.remove(&task.id);
-                                None
-                            } else {
-                                let limiter = items
-                                    .entry(task.id)
-                                    .or_insert_with(|| Arc::new(BandwidthLimiter::new(limit)))
-                                    .clone();
-                                limiter.set_limit(limit);
-                                Some(limiter)
-                            }
-                        });
-                if let Some(limiter) = task_limiter {
-                    limiters.push(limiter);
-                }
-                limiters
-            },
-        };
-        tauri::async_runtime::spawn(run_download(
-            app.clone(),
-            task.id,
-            request,
-            mirrors,
-            cancelled,
-        ));
-    } else {
-        tauri::async_runtime::spawn(run_external_download(
-            app.clone(),
-            task.id,
-            task,
-            kind,
-            cancelled,
-        ));
-    }
-    Ok(())
-}
-
-/// Mirrors and an expected SHA-256 are only honored by the native HTTP
-/// engine: the xtreme route hands `xtreme.addUri` the primary URL alone and no
-/// `checksum` option. Before this, an HTTP task (the default xtreme route)
-/// silently dropped its mirrors - manual ones, Metalink ones and the
-/// auto-discovered Apache/GNU ones - and a Metalink file's SHA-256 was never
-/// checked, yet the task still ended "Completed". The native engine probes
-/// each mirror's identity before striping across it and refuses to promote
-/// a `.part` whose digest does not match.
-fn native_http_integrity_route(task: &DownloadTask) -> bool {
-    !task.mirrors.is_empty()
-        || task
-            .sha256
-            .as_deref()
-            .is_some_and(|value| !value.is_empty())
-}
-
-fn start_next_queued(app: &tauri::AppHandle) {
-    let state = app.state::<AppState>();
-    let maximum = state
-        .settings
-        .lock()
-        .map(|settings| settings.max_active_downloads.clamp(1, 20))
-        .unwrap_or(0);
-    let available = state
-        .workers
-        .lock()
-        .map(|workers| maximum.saturating_sub(workers.len()))
-        .unwrap_or(0);
-    if available == 0 {
-        return;
-    }
-    let queued = state
-        .queue
-        .lock()
-        .map(|queue| {
-            let mut queued = queue
-                .iter()
-                .filter(|task| task.state == DownloadState::Queued)
-                .cloned()
-                .collect::<Vec<_>>();
-            queued.sort_by_key(|task| {
-                (
-                    std::cmp::Reverse(task.priority),
-                    task.total.unwrap_or(u64::MAX),
-                    task.created_at,
-                )
-            });
-            queued.truncate(available);
-            queued
-        })
-        .unwrap_or_default();
-    for task in queued {
-        if let Some(kind) = classify_url(&task.source) {
-            let _ = start_download(app, &state, task, kind);
-        }
-    }
 }
 
 #[tauri::command]
@@ -13604,117 +12299,6 @@ fn copy_bridge_token(app: tauri::AppHandle, state: State<'_, AppState>) -> Resul
         .map_err(|error| error.to_string())
 }
 
-fn bridge_origin(headers: &str) -> Option<&str> {
-    headers.lines().find_map(|line| {
-        let (name, value) = line.split_once(':')?;
-        if name.eq_ignore_ascii_case("origin") {
-            let value = value.trim();
-            (value.starts_with("chrome-extension://")
-                || value.starts_with("moz-extension://")
-                || value == "null")
-                .then_some(value)
-        } else {
-            None
-        }
-    })
-}
-
-/// Compares two secrets without stopping at the first differing byte, so the
-/// time taken does not reveal how much of a guessed token was right.
-fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    left.iter()
-        .zip(right)
-        .fold(0_u8, |difference, (a, b)| difference | (a ^ b))
-        == 0
-}
-
-fn bridge_authorized(headers: &str, expected: &str) -> bool {
-    if expected.is_empty() {
-        return false;
-    }
-    headers.lines().any(|line| {
-        line.split_once(':').is_some_and(|(name, value)| {
-            name.eq_ignore_ascii_case("authorization")
-                && value
-                    .trim()
-                    .strip_prefix("Bearer ")
-                    .is_some_and(|token| constant_time_eq(token.as_bytes(), expected.as_bytes()))
-        })
-    })
-}
-
-fn has_content_length(headers: &str) -> bool {
-    headers.lines().any(|line| {
-        line.split_once(':').is_some_and(|(name, value)| {
-            name.eq_ignore_ascii_case("content-length") && value.trim().parse::<usize>().is_ok()
-        })
-    })
-}
-
-fn bridge_content_length(headers: &str) -> usize {
-    headers
-        .lines()
-        .find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            name.eq_ignore_ascii_case("content-length")
-                .then(|| value.trim().parse::<usize>().ok())
-                .flatten()
-        })
-        .unwrap_or(0)
-}
-
-fn read_bridge_request(stream: &mut TcpStream) -> Option<Vec<u8>> {
-    // Authenticated media requests may include a bounded thumbnail. Keep a
-    // defensive ceiling while allowing the extension's portable preview image.
-    const MAX_REQUEST_SIZE: usize = 786_432;
-    // The per-read timeout alone let a client trickle one byte every few
-    // seconds and hold a connection slot forever (before any authentication),
-    // so the whole request must arrive within one overall deadline.
-    const REQUEST_DEADLINE: Duration = Duration::from_secs(10);
-    const READ_SLICE: Duration = Duration::from_secs(3);
-    let deadline = Instant::now() + REQUEST_DEADLINE;
-    let mut request = Vec::with_capacity(8_192);
-    let mut chunk = [0_u8; 8_192];
-    loop {
-        let remaining = deadline.checked_duration_since(Instant::now())?;
-        stream
-            .set_read_timeout(Some(
-                remaining.min(READ_SLICE).max(Duration::from_millis(50)),
-            ))
-            .ok()?;
-        let count = stream.read(&mut chunk).ok()?;
-        if count == 0 {
-            break;
-        }
-        request.extend_from_slice(&chunk[..count]);
-        if request.len() > MAX_REQUEST_SIZE {
-            return None;
-        }
-        if let Some(header_end) = request.windows(4).position(|value| value == b"\r\n\r\n") {
-            let body_start = header_end + 4;
-            let headers = String::from_utf8_lossy(&request[..header_end]);
-            if request.len() >= body_start.saturating_add(bridge_content_length(&headers)) {
-                break;
-            }
-        }
-    }
-    (!request.is_empty()).then_some(request)
-}
-
-fn bridge_response<S: Write>(stream: &mut S, status: &str, origin: Option<&str>, body: &str) {
-    let cors = origin
-        .map(|value| format!("Access-Control-Allow-Origin: {value}\r\nVary: Origin\r\n"))
-        .unwrap_or_else(|| "Access-Control-Allow-Origin: *\r\n".to_owned());
-    let response = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{cors}Access-Control-Allow-Headers: Authorization, Content-Type\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    let _ = stream.write_all(response.as_bytes());
-}
-
 static START_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn reveal_main_window_after_start(app: &tauri::AppHandle) {
@@ -14527,6 +13111,10 @@ fn association_id(source: &str) -> Option<&'static str> {
     let lower = source.to_ascii_lowercase();
     if lower.starts_with("magnet:") {
         Some("magnet")
+    } else if lower.starts_with("ftps:") {
+        Some("ftps")
+    } else if lower.starts_with("ftpes:") {
+        Some("ftpes")
     } else if lower.starts_with("sftp:") {
         Some("sftp")
     } else if lower.starts_with("ftp:") {
@@ -15548,115 +14136,6 @@ async fn export_recording(
     Ok(output.to_string_lossy().into_owned())
 }
 
-#[cfg(target_os = "windows")]
-fn autostart_enabled(_: &tauri::AppHandle) -> Result<bool, String> {
-    Command::new("reg.exe")
-        .args([
-            "QUERY",
-            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-            "/v",
-            "ApocalipseDownloadManager",
-        ])
-        .status()
-        .map(|status| status.success())
-        .map_err(|error| error.to_string())
-}
-
-#[cfg(target_os = "windows")]
-fn configure_autostart(_: &tauri::AppHandle, enabled: bool) -> Result<(), String> {
-    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-    let mut command = Command::new("reg.exe");
-    command.args(if enabled {
-        vec![
-            "ADD".into(),
-            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run".into(),
-            "/v".into(),
-            "ApocalipseDownloadManager".into(),
-            "/t".into(),
-            "REG_SZ".into(),
-            "/d".into(),
-            format!("\"{}\" --hidden", executable.display()),
-            "/f".into(),
-        ]
-    } else {
-        vec![
-            "DELETE".into(),
-            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run".into(),
-            "/v".into(),
-            "ApocalipseDownloadManager".into(),
-            "/f".into(),
-        ]
-    });
-    let status = command.status().map_err(|error| error.to_string())?;
-    if enabled && !status.success() {
-        return Err("autostart_update_failed".to_owned());
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn autostart_entry(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    app.path()
-        .config_dir()
-        .map(|path| path.join("autostart/apocalipse-download-manager.desktop"))
-        .map_err(|error| error.to_string())
-}
-
-#[cfg(target_os = "linux")]
-fn autostart_enabled(app: &tauri::AppHandle) -> Result<bool, String> {
-    Ok(autostart_entry(app)?.is_file())
-}
-
-#[cfg(target_os = "linux")]
-fn configure_autostart(app: &tauri::AppHandle, enabled: bool) -> Result<(), String> {
-    let entry = autostart_entry(app)?;
-    if enabled {
-        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-        if let Some(parent) = entry.parent() {
-            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-        }
-        let escaped = executable.to_string_lossy().replace('"', "\\\"");
-        fs::write(entry, format!("[Desktop Entry]\nType=Application\nName=Apocalipse Download Manager\nExec=\"{escaped}\" --hidden\nTerminal=false\nX-GNOME-Autostart-enabled=true\n" )).map_err(|error| error.to_string())?;
-    } else if entry.exists() {
-        fs::remove_file(entry).map_err(|error| error.to_string())?;
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-fn autostart_entry(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    app.path()
-        .home_dir()
-        .map(|path| path.join("Library/LaunchAgents/com.linuxhell.apocalipse.plist"))
-        .map_err(|error| error.to_string())
-}
-
-#[cfg(target_os = "macos")]
-fn autostart_enabled(app: &tauri::AppHandle) -> Result<bool, String> {
-    Ok(autostart_entry(app)?.is_file())
-}
-
-#[cfg(target_os = "macos")]
-fn configure_autostart(app: &tauri::AppHandle, enabled: bool) -> Result<(), String> {
-    let entry = autostart_entry(app)?;
-    if enabled {
-        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-        if let Some(parent) = entry.parent() {
-            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-        }
-        let escaped = executable
-            .to_string_lossy()
-            .replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;");
-        let plist = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>com.linuxhell.apocalipse</string><key>ProgramArguments</key><array><string>{escaped}</string><string>--hidden</string></array><key>RunAtLoad</key><true/></dict></plist>\n");
-        fs::write(entry, plist).map_err(|error| error.to_string())?;
-    } else if entry.exists() {
-        fs::remove_file(entry).map_err(|error| error.to_string())?;
-    }
-    Ok(())
-}
-
 #[tauri::command]
 fn get_autostart(app: tauri::AppHandle) -> Result<AutostartStatus, String> {
     Ok(AutostartStatus {
@@ -15668,136 +14147,6 @@ fn get_autostart(app: tauri::AppHandle) -> Result<AutostartStatus, String> {
 fn set_autostart(app: tauri::AppHandle, enabled: bool) -> Result<AutostartStatus, String> {
     configure_autostart(&app, enabled)?;
     get_autostart(app)
-}
-
-const ASSOCIATION_IDS: [&str; 5] = ["m3u8", "torrent", "magnet", "ftp", "sftp"];
-
-#[cfg(target_os = "windows")]
-fn configure_association(id: &str, enabled: bool, _: &HashMap<String, bool>) -> Result<(), String> {
-    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-    let root = if matches!(id, "m3u8" | "torrent") {
-        format!(r"HKCU\Software\Classes\.{id}")
-    } else {
-        format!(r"HKCU\Software\Classes\{id}")
-    };
-    if !enabled {
-        let _ = Command::new("reg.exe")
-            .args(["DELETE", &root, "/f"])
-            .status();
-        if matches!(id, "m3u8" | "torrent") {
-            let prog_id = format!(r"HKCU\Software\Classes\Apocalipse.{id}");
-            let _ = Command::new("reg.exe")
-                .args(["DELETE", &prog_id, "/f"])
-                .status();
-        }
-        return Ok(());
-    }
-    let prog_id = format!("Apocalipse.{id}");
-    let class_root = if matches!(id, "m3u8" | "torrent") {
-        let status = Command::new("reg.exe")
-            .args(["ADD", &root, "/ve", "/t", "REG_SZ", "/d", &prog_id, "/f"])
-            .status()
-            .map_err(|error| error.to_string())?;
-        if !status.success() {
-            return Err("association_update_failed".to_owned());
-        }
-        format!(r"HKCU\Software\Classes\{prog_id}")
-    } else {
-        let status = Command::new("reg.exe")
-            .args([
-                "ADD",
-                &root,
-                "/v",
-                "URL Protocol",
-                "/t",
-                "REG_SZ",
-                "/d",
-                "",
-                "/f",
-            ])
-            .status()
-            .map_err(|error| error.to_string())?;
-        if !status.success() {
-            return Err("association_update_failed".to_owned());
-        }
-        root
-    };
-    let command_key = format!(r"{class_root}\shell\open\command");
-    let open_command = format!("\"{}\" --open \"%1\"", executable.display());
-    let status = Command::new("reg.exe")
-        .args([
-            "ADD",
-            &command_key,
-            "/ve",
-            "/t",
-            "REG_SZ",
-            "/d",
-            &open_command,
-            "/f",
-        ])
-        .status()
-        .map_err(|error| error.to_string())?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err("association_update_failed".to_owned())
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn configure_association(
-    _: &str,
-    _: bool,
-    associations: &HashMap<String, bool>,
-) -> Result<(), String> {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .ok_or_else(|| "home_directory_unavailable".to_owned())?;
-    let applications = home.join(".local/share/applications");
-    fs::create_dir_all(&applications).map_err(|error| error.to_string())?;
-    let entry = applications.join("apocalipse-download-manager.desktop");
-    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-    let definitions = [
-        ("m3u8", "application/vnd.apple.mpegurl"),
-        ("torrent", "application/x-bittorrent"),
-        ("magnet", "x-scheme-handler/magnet"),
-        ("ftp", "x-scheme-handler/ftp"),
-        ("sftp", "x-scheme-handler/sftp"),
-    ];
-    let enabled = definitions
-        .iter()
-        .filter(|(id, _)| associations.get(*id).copied().unwrap_or(false))
-        .collect::<Vec<_>>();
-    if enabled.is_empty() {
-        if entry.exists() {
-            fs::remove_file(&entry).map_err(|error| error.to_string())?;
-        }
-    } else {
-        let mime_types = enabled
-            .iter()
-            .map(|(_, mime)| *mime)
-            .collect::<Vec<_>>()
-            .join(";");
-        let escaped = executable.to_string_lossy().replace('"', "\\\"");
-        fs::write(&entry, format!("[Desktop Entry]\nType=Application\nName=Apocalipse Download Manager\nExec=\"{escaped}\" --open %U\nTerminal=false\nNoDisplay=true\nMimeType={mime_types};\n"))
-            .map_err(|error| error.to_string())?;
-        for (_, mime) in enabled {
-            let _ = Command::new("xdg-mime")
-                .args(["default", "apocalipse-download-manager.desktop", mime])
-                .status();
-        }
-    }
-    let _ = Command::new("update-desktop-database")
-        .arg(&applications)
-        .status();
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-fn configure_association(_: &str, _: bool, _: &HashMap<String, bool>) -> Result<(), String> {
-    // LaunchServices reads the handlers from the application bundle. Individual switches
-    // control whether incoming items are accepted by Apocalipse.
-    Ok(())
 }
 
 #[tauri::command]
@@ -16269,7 +14618,12 @@ fn main() {
             let queue_store =
                 apocalipse_core::queue_store::QueueStore::open(&queue_path, legacy_engine::migrate)
                     .map_err(|error| std::io::Error::other(error.to_string()))?;
-            let initial_queue = load_queue(&queue_store).map_err(std::io::Error::other)?;
+            let (initial_queue, recovery) = load_queue(
+                &queue_store,
+                initial_settings.transfer_policy.resume_interrupted,
+            )
+            .map_err(std::io::Error::other)?;
+            let restart = recovery.iter().any(|v| v["queued"] == true);
             let initial_xtreme_tasks = restored_xtreme_task_map(&initial_queue);
             let ed2k_root = app_data.join("ed2k-kad");
             app.manage(
@@ -16277,6 +14631,8 @@ fn main() {
                     .unwrap_or_else(|error| ed2k_ui::Ed2kState::unavailable(ed2k_root, error)),
             );
             app.manage(AppState {
+                transfer_stats: Mutex::new(HashMap::new()),
+                recovery,
                 queue: Mutex::new(initial_queue),
                 queue_path,
                 queue_store,
@@ -16373,6 +14729,9 @@ fn main() {
                     }
                 })
                 .build(app)?;
+            if restart {
+                start_next_queued(app.handle());
+            }
             apply_window_icon(app.handle());
             // The main window is created invisible (tauri.conf.json) so neither a
             // hidden autostart nor a normal launch flashes a blank white window
@@ -16428,6 +14787,11 @@ fn main() {
             upload_remote_link_file,
             delete_local_link_item,
             delete_remote_link_item,
+            transfer_policy::transfer_profile,
+            transfer_policy::transfer_preferences,
+            transfer_policy::save_transfer_preferences,
+            transfer_policy::transfer_diagnostics,
+            transfer_policy::renew_download_url,
             list_downloads,
             reorder_downloads,
             enqueue_download,

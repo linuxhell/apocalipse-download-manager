@@ -77,12 +77,14 @@ impl Work {
     fn create(parent: &Path) -> Result<Self, String> {
         fs::create_dir_all(parent).map_err(|_| "preview_directory_failed")?;
         let path = parent.join(uuid::Uuid::new_v4().to_string());
-        let mut builder = fs::DirBuilder::new();
+        let builder = fs::DirBuilder::new();
         #[cfg(unix)]
-        {
+        let builder = {
+            let mut builder = builder;
             use std::os::unix::fs::DirBuilderExt;
             builder.mode(0o700);
-        }
+            builder
+        };
         builder
             .create(&path)
             .map_err(|_| "preview_directory_failed")?;

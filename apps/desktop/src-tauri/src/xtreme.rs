@@ -25,6 +25,8 @@ pub struct Runtime {
 
 #[derive(Clone, Default)]
 pub struct RequestContext {
+    pub ssh_host_key: Option<String>,
+    pub ssh_identity: Option<String>,
     pub method: String,
     pub headers: HashMap<String, String>,
     pub body: String,
@@ -37,6 +39,7 @@ pub struct RequestContext {
 
 #[derive(Debug, Clone, Default)]
 pub struct RuntimeStatus {
+    pub diagnostics: Option<Value>,
     pub status: String,
     pub downloaded: u64,
     pub total: u64,
@@ -302,16 +305,26 @@ impl Endpoint {
             );
             options.insert("split".into(), Value::String(c.to_string()));
             options.insert("min-split-size".into(), Value::String("1M".into()));
+        }
+        let name = destination
+            .file_name()
+            .and_then(|v| v.to_str())
+            .ok_or("invalid_destination")?;
+        options.insert("out".into(), json!(name));
+        if source
+            .get(..7)
+            .is_some_and(|s| s.eq_ignore_ascii_case("sftp://"))
+        {
             options.insert(
-                "out".into(),
-                Value::String(
-                    destination
-                        .file_name()
-                        .and_then(|v| v.to_str())
-                        .unwrap_or("download")
-                        .to_owned(),
-                ),
+                "ssh-host-key".into(),
+                json!(context
+                    .ssh_host_key
+                    .as_ref()
+                    .ok_or("sftp_host_key_required")?),
             );
+            if let Some(key) = &context.ssh_identity {
+                options.insert("ssh-identity".into(), json!(key));
+            }
         }
         if !context.headers.is_empty() {
             options.insert(
@@ -398,6 +411,7 @@ impl Endpoint {
             )
             .await?;
         Ok(RuntimeStatus {
+            diagnostics: v.get("diagnostics").cloned(),
             status: v
                 .get("status")
                 .and_then(Value::as_str)
@@ -771,16 +785,26 @@ impl Endpoint {
     }
 
     pub async fn remove(&self, gid: &str) -> Result<(), String> {
-        match self
-            .call("nibiru.remove", vec![Value::String(gid.to_owned())])
-            .await
-        {
+        let result = self.call("nibiru.remove", vec![json!(gid)]).await;
+        match result {
+            Err(error) if error.starts_with("xtreme_rpc_") => Err(error),
+            Err(error) => {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                match self.status(gid).await {
+                    Ok(status) if status.status == "removed" => Ok(()),
+                    Ok(_) => self
+                        .call("nibiru.remove", vec![json!(gid)])
+                        .await
+                        .map(|_| ()),
+                    Err(_) => Err(error),
+                }
+            }
             Ok(_) => Ok(()),
-            Err(_) => self
-                .call("nibiru.remove", vec![Value::String(gid.to_owned())])
-                .await
-                .map(|_| ()),
         }
+    }
+
+    pub async fn capabilities(&self) -> Result<Value, String> {
+        self.call("nibiru.getCapabilities", vec![]).await
     }
 
     pub async fn remove_result(&self, gid: &str) -> Result<(), String> {
@@ -869,6 +893,41 @@ mod torrent_destination_tests {
             },
             task,
         )
+    }
+
+    #[tokio::test]
+    async fn direct_protocols_preserve_destination_and_ssh_options() {
+        for scheme in ["ftp", "ftps", "ftpes", "sftp"] {
+            let (endpoint, captured) = server(false, false, false).await;
+            let root = tempfile::tempdir().unwrap();
+            let context = RequestContext {
+                ssh_host_key: Some("SHA256:pin".into()),
+                ssh_identity: Some("local-key".into()),
+                ..Default::default()
+            };
+            endpoint
+                .add_download(
+                    &format!("{scheme}://user@files.test/original"),
+                    &root.path().join("reserved (2).zip"),
+                    4,
+                    &context,
+                    false,
+                    0,
+                )
+                .await
+                .unwrap();
+            let calls = captured.await.unwrap();
+            let options = &calls[0]["params"][2];
+            assert_eq!(options["out"], "reserved (2).zip");
+            assert_eq!(options["dir"], root.path().to_string_lossy().as_ref());
+            assert!(options.get("split").is_none());
+            if scheme == "sftp" {
+                assert_eq!(options["ssh-host-key"], "SHA256:pin");
+                assert_eq!(options["ssh-identity"], "local-key");
+            } else {
+                assert!(options.get("ssh-identity").is_none());
+            }
+        }
     }
 
     #[tokio::test]

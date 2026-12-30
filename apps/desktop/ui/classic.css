@@ -506,3 +506,15 @@ dialog .close:focus-visible { outline: 2px solid var(--line-strong); outline-off
 :root[data-theme] .download-info > small { color: var(--muted); }
 :root[data-theme] .download-row:hover, :root[data-theme] .window-controls button:hover { background: var(--hover); }
 :root[data-theme] .about-creator-photo { border-color: var(--line); }
+
+#transfer-panel { width:min(680px,92vw); padding:18px; overflow:auto; }
+#transfer-content { display:grid; gap:10px; overflow-wrap:anywhere; }
+#transfer-content h3 { margin:8px 0 0; padding-top:10px; border-top:1px solid var(--line); font-size:14px; }
+#transfer-content label { display:flex; align-items:center; justify-content:space-between; gap:6px; font-size:13px; min-width:0; }
+#transfer-content .transfer-row { display:flex; align-items:end; gap:8px; flex-wrap:wrap; margin:5px 0; }
+#transfer-content .transfer-row[hidden] { display:none; }
+#transfer-content .transfer-row label { display:grid; flex:1 1 95px; }
+#transfer-content input:not([type=checkbox]), #transfer-sha { width:100%; min-width:0; box-sizing:border-box; }
+#transfer-content .transfer-card { border:1px solid var(--line); padding:10px; border-radius:8px; margin-bottom:8px; }
+#transfer-content .transfer-note { color:var(--muted); font-size:12px; line-height:1.4; margin:0; }
+#transfer-content button { min-height:30px; }

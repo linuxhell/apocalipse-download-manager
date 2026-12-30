@@ -179,6 +179,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "crc32fast",
+ "fs2",
  "futures-util",
  "igd-next",
  "image",
@@ -2009,6 +2010,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
 dependencies = [
  "percent-encoding",
+]
+
+[[package]]
+name = "fs2"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9564fc758e15025b46aa6643b1b77d047d1a56a1aea6e01002ac0c7026876213"
+dependencies = [
+ "libc",
+ "winapi",
 ]
 
 [[package]]
@@ -3853,7 +3864,7 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 [[package]]
 name = "nibiru-platform"
 version = "0.1.0"
-source = "git+https://github.com/linuxhell/nibiru-xtreme?rev=b867b52b7d94608b12bdd4b01bcb55d7ccf51401#b867b52b7d94608b12bdd4b01bcb55d7ccf51401"
+source = "git+https://github.com/linuxhell/nibiru-xtreme?rev=d0470697cc3ba10ca48b28e8c4f1442466f19354#d0470697cc3ba10ca48b28e8c4f1442466f19354"
 dependencies = [
  "windows-sys 0.61.2",
 ]
@@ -3861,7 +3872,7 @@ dependencies = [
 [[package]]
 name = "nibiru-xtreme"
 version = "0.3.5"
-source = "git+https://github.com/linuxhell/nibiru-xtreme?rev=b867b52b7d94608b12bdd4b01bcb55d7ccf51401#b867b52b7d94608b12bdd4b01bcb55d7ccf51401"
+source = "git+https://github.com/linuxhell/nibiru-xtreme?rev=d0470697cc3ba10ca48b28e8c4f1442466f19354#d0470697cc3ba10ca48b28e8c4f1442466f19354"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

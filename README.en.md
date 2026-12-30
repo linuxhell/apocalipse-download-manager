@@ -2,7 +2,7 @@
 
 [Official website and setup guide](https://linuxhell.github.io/apocalipse-download-manager/)
 
-Version 0.9.0: transactional SQLite queue, Nibiru 0.3.0 with automatic HTTP/3, concurrency learning, IOCP/io_uring where available and BLAKE3-verified resume. QUIC Link adds path recovery and interface measurements. See [implementation, validation and limits](docs/UPGRADE-2026-11-27.md).
+This source tree uses the Nibiru Xtreme revision pinned in Cargo.lock. Open **Settings → Transfers and recovery** to configure recovery, disk reserve, file rules and SFTP host keys.
 
 [Português](README.md) · [English](README.en.md) · [简体中文](README.zh-CN.md)
 

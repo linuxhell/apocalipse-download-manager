@@ -75,7 +75,7 @@ test("explicit Link shares remain visible even if metadata is temporarily unavai
   assert.match(rust, /fn link_share_entries[\s\S]*\.map\(\|share\|/);
   assert.doesNotMatch(rust, /fn link_share_entries[\s\S]*\.filter_map\(\|share\|/);
   assert.match(rust, /map_or\(share\.directory, \|value\| value\.is_dir\(\)\)/);
-  assert.match(rust, /share\.directory = metadata\.is_dir\(\);/);
+  assert.match(fs.readFileSync(path.join(root,"apps/desktop/src-tauri/src/settings.rs"),"utf8"), /share\.directory = metadata\.is_dir\(\);/);
   assert.match(rust, /directory: true/);
   assert.match(rust, /directory: false/);
 });

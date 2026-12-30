@@ -56,5 +56,5 @@ test('switching hosts never loads the previous hosts preference',async()=>{
 test('the selected count is always sent as the explicit download override',()=>{
   assert.match(app,/connectionsOverride: Number\(document.querySelector\("#task-connections"\)\.value\) \|\| 8,/);
   assert.match(rust,/if let Some\(chosen\) = requested \{\s*return Some\(chosen.clamp\(1, MAX_DOWNLOAD_CONNECTIONS\)\);/);
-  assert.match(rust,/adaptive_connections: task\.connections_override\.is_none\(\)/);
+  assert.match(fs.readFileSync(path.join(__dirname,'../apps/desktop/src-tauri/src/download_manager.rs'),'utf8'),/adaptive_connections: task\.connections_override\.is_none\(\)/);
 });
