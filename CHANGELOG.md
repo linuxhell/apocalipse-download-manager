@@ -1,5 +1,12 @@
 # Apocalipse Download Manager
 
+## 0.10.3 — 2026-12-31
+
+- Ao minimizar o ADM ou enviá-lo para a bandeja, o aplicativo solicita ao WebView2 que reduza o uso de memória no Windows e pausa a atualização visual da fila. Downloads e agendamentos continuam ativos.
+- A tela Sobre carrega imagens e áudio apenas ao abrir e libera esses recursos ao sair. A imagem de fundo é carregada uma vez por visita.
+- Os caches de miniaturas e de novas tentativas têm limites de tamanho. As consultas periódicas à fila não se sobrepõem mais.
+- O Nibiru Xtreme permanece na versão 0.3.6 e as extensões na 0.3.222.
+
 ## 0.10.2 — 2026-12-30
 
 - O Nibiru Xtreme 0.3.6 confere o tamanho das respostas HTTP retomadas e coordena a gravação e a limpeza de arquivos parciais.
