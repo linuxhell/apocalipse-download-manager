@@ -7,7 +7,9 @@ pub(super) fn migrate_xtreme_release_repo(settings: &mut UserSettings) {
 }
 
 pub(super) fn load_settings(path: &Path) -> Result<UserSettings, String> {
-    let mut settings: UserSettings = read_json_state_file(path).unwrap_or_default();
+    let mut settings: UserSettings = read_json_state_file(path)
+        .map_err(|error| format!("Cannot read settings: {error}"))?
+        .unwrap_or_default();
     migrate_xtreme_release_repo(&mut settings);
     for share in &mut settings.link_shares {
         if let Ok(metadata) = fs::metadata(&share.path) {

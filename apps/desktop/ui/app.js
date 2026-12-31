@@ -1643,7 +1643,12 @@ document.querySelector("#clear-torrent-store").onclick = async () => {
 };
 
 let activeSettingsTab = "general";
-const settingsTabBusy = { value: false };
+let settingsRevision = 0;
+let settingsBaseline = null;
+let savingSettings = false;
+Object.assign(catalogs.en, { settingsReadFailed: "Could not load settings. Reopen Settings to retry.", settingsWriteFailed: "Could not finish saving. Some changes may have been applied." });
+Object.assign(catalogs["pt-BR"], { settingsReadFailed: "Não foi possível carregar as configurações. Reabra Configurações para tentar novamente.", settingsWriteFailed: "Não foi possível concluir o salvamento. Algumas alterações podem ter sido aplicadas." });
+Object.assign(catalogs["zh-CN"], { settingsReadFailed: "无法加载设置。请重新打开设置并重试。", settingsWriteFailed: "未能完成保存。部分更改可能已生效。" });
 async function showSettingsTab(tab) {
   activeSettingsTab = tab;
   document.querySelectorAll("[data-settings-tab]").forEach((button) => {
@@ -1659,6 +1664,11 @@ async function showSettingsTab(tab) {
   } catch (error) { reportUiError("main", "settings-tab", error); }
 }
 function showPage(page) {
+  if (savingSettings && activePage === "settings") return;
+  if (activePage === "settings" && page !== "settings") {
+    ++settingsRevision;
+    settingsBaseline = null;
+  }
   const openedAt = performance.now();
   // A selection made on another page must not survive into bulk actions here.
   if (page !== activePage) selectedIds.clear();
@@ -2249,6 +2259,12 @@ function renderXtremeRpcStatus(status = {}) {
 }
 
 const openSettings = async (target = "general") => {
+  const revision = ++settingsRevision;
+  const panel = document.querySelector("#settings-panel");
+  const save = document.querySelector("#save-settings");
+  settingsBaseline = null;
+  panel.inert = true;
+  save.disabled = true;
   try {
     const [autostart, directory, clipboard, limits, pairing, userAgent, logEditor, proxy, dns, rpc, associations, hostRules] = await Promise.all([
       invoke("get_autostart"),
@@ -2264,6 +2280,7 @@ const openSettings = async (target = "general") => {
       invoke("get_associations"),
       invoke("list_host_rules"),
     ]);
+    if (revision !== settingsRevision) return;
     document.querySelector("#autostart").checked = autostart.enabled;
     document.querySelector("#adaptive-efficiency").checked = limits.adaptiveEfficiency;
     document.querySelector("#schedule-enabled").checked = localStorage.getItem("apocalipse.schedule.enabled") === "true";
@@ -2307,6 +2324,9 @@ const openSettings = async (target = "general") => {
     renderXtremeRpcStatus(rpc);
     renderHostRules(hostRules);
     updateLogEditorControls();
+    settingsBaseline = readSettingsForm();
+    save.disabled = false;
+    panel.inert = false;
     settingsDialog.showModal();
     const targetElement = {
       general: document.querySelector("#autostart"),
@@ -2315,7 +2335,10 @@ const openSettings = async (target = "general") => {
     targetElement?.focus?.();
     invoke("record_ui_diagnostic", { level: "INFO", event: "settings_section_opened", detail: `section=${target} found=${Boolean(targetElement)}` }).catch(() => {});
   } catch (error) {
-    reportUiError("main", "renderXtremeRpcStatus", error);
+    if (revision !== settingsRevision) return;
+    reportUiError("main", "open-settings", error);
+    window.alert(t("settingsReadFailed") + "\n" + String(error));
+    settingsDialog.close();
   }
 };
 document
@@ -2327,12 +2350,16 @@ document.querySelector("#xtreme-rpc-test").onclick = async () => {
   button.disabled = true;
   status.textContent = t("xtremeRpcTesting");
   try {
-    const rpcPortValue = Number(document.querySelector("#xtreme-rpc-port").value) || 0;
-    await invoke("set_xtreme_rpc_settings", {
-      enabled: document.querySelector("#xtreme-rpc-enabled").checked,
-      autoStart: document.querySelector("#xtreme-rpc-auto-start").checked,
-      port: rpcPortValue > 0 ? rpcPortValue : null,
-    });
+    const port = document.querySelector("#xtreme-rpc-port");
+    if (!port.reportValidity()) {
+      status.textContent = port.validationMessage;
+      return;
+    }
+    const revision = settingsRevision;
+    const rpc = readSettingsForm().set_xtreme_rpc_settings;
+    await invoke("set_xtreme_rpc_settings", rpc);
+    if (revision !== settingsRevision || !settingsBaseline) return;
+    settingsBaseline.set_xtreme_rpc_settings = rpc;
     renderXtremeRpcStatus(await invoke("test_xtreme_rpc"));
   } catch (error) {
     status.textContent = `${t("xtremeRpcDisconnected")} · ${error}`;
@@ -2361,65 +2388,97 @@ document.querySelector('#window-drag-region').onmousedown = event => {
   if (event.button === 0 && event.detail === 1) invoke("control_main_window", { action: "drag" }).catch(() => {});
 };
 document.querySelector('#window-drag-region').ondblclick = () => invoke("control_main_window", { action: "maximize" }).catch(() => {});
+function readSettingsForm() {
+  const field = id => document.querySelector("#" + id);
+  return {
+    set_default_download_directory: { path: field("default-directory").value },
+    set_autostart: { enabled: field("autostart").checked },
+    set_clipboard_monitor: { enabled: field("capture-clipboard").checked },
+    set_transfer_limits: {
+      maxActiveDownloads: Number(field("max-tasks").value),
+      connectionsPerDownload: Number(field("connections").value),
+      adaptiveEfficiency: field("adaptive-efficiency").checked,
+    },
+    set_user_agent: { userAgent: field("user-agent").value },
+    set_proxy_setting: {
+      enabled: field("proxy-enabled").checked, url: field("proxy-url").value,
+      username: field("proxy-username").value, password: field("proxy-password").value,
+      clearPassword: field("proxy-clear-password").checked,
+    },
+    set_dns_setting: {
+      enabled: field("dns-enabled").checked,
+      servers: field("dns-servers").value.split(/[;,\s]+/).filter(Boolean),
+    },
+    set_xtreme_rpc_settings: {
+      enabled: field("xtreme-rpc-enabled").checked,
+      autoStart: field("xtreme-rpc-auto-start").checked,
+      port: Number(field("xtreme-rpc-port").value) || null,
+    },
+  };
+}
+
 document.querySelector("#save-settings").onclick = async () => {
+  if (!settingsBaseline || savingSettings) return;
   const button = document.querySelector("#save-settings");
-  const directory = document.querySelector("#default-directory");
-  if (!directory.reportValidity()) return;
-  button.disabled = true;
+  const panel = document.querySelector("#settings-panel");
+  for (const [selector, tab] of [["#default-directory", "general"], ["#xtreme-rpc-port", "network"]]) {
+    const input = document.querySelector(selector);
+    if (!input.checkValidity()) {
+      await showSettingsTab(tab);
+      input.reportValidity();
+      return;
+    }
+  }
+  savingSettings = panel.inert = button.disabled = true;
+  let operation = "";
   try {
-    localStorage.setItem("apocalipse.schedule.enabled", String(document.querySelector("#schedule-enabled").checked));
+    const changes = readSettingsForm();
+    for (const [command, args] of Object.entries(changes)) {
+      if (JSON.stringify(args) === JSON.stringify(settingsBaseline[command])) continue;
+      operation = command;
+      // Bandwidth is saved independently. Never commit a cancelled or rounded draft.
+      if (command === "set_transfer_limits") {
+        const limits = await invoke("get_transfer_limits");
+        args.globalBandwidthLimit = limits.globalBandwidthLimit;
+      }
+      const result = await invoke(command, args);
+      if (command === "set_autostart" && result.enabled !== args.enabled) {
+        throw new Error("autostart_update_failed");
+      }
+      if (command === "set_proxy_setting") {
+        document.querySelector("#proxy-password").value = "";
+        document.querySelector("#proxy-clear-password").checked = false;
+      }
+      settingsBaseline[command] = readSettingsForm()[command];
+    }
+    operation = "set_association";
+    for (const input of document.querySelectorAll("[data-association]")) {
+      if (input.disabled || input.dataset.initial == null || input.dataset.initial === String(input.checked)) continue;
+      await invoke("set_association", { id: input.dataset.association, enabled: input.checked });
+      input.dataset.initial = String(input.checked);
+    }
+    operation = "schedule";
     localStorage.setItem("apocalipse.schedule.start", document.querySelector("#schedule-start").value);
     localStorage.setItem("apocalipse.schedule.end", document.querySelector("#schedule-end").value);
-    await invoke("set_default_download_directory", { path: directory.value });
-    await invoke("set_autostart", {
-      enabled: document.querySelector("#autostart").checked,
-    });
-    await invoke("set_clipboard_monitor", {
-      enabled: document.querySelector("#capture-clipboard").checked,
-    });
-    await invoke("set_transfer_limits", {
-      maxActiveDownloads: Number(document.querySelector("#max-tasks").value),
-      connectionsPerDownload: Number(document.querySelector("#connections").value),
-      adaptiveEfficiency: document.querySelector("#adaptive-efficiency").checked,
-      globalBandwidthLimit: Math.round((Number(document.querySelector("#global-bandwidth-limit").value) || 0) * 1024 * 1024),
-    });
-    await invoke("set_user_agent", {
-      userAgent: document.querySelector("#user-agent").value,
-    });
-    await invoke("set_proxy_setting", {
-      enabled: document.querySelector("#proxy-enabled").checked,
-      url: document.querySelector("#proxy-url").value,
-      username: document.querySelector("#proxy-username").value,
-      password: document.querySelector("#proxy-password").value,
-      clearPassword: document.querySelector("#proxy-clear-password").checked,
-    });
-    await invoke("set_dns_setting", {
-      enabled: document.querySelector("#dns-enabled").checked,
-      servers: document.querySelector("#dns-servers").value
-        .split(/[;,\s]+/)
-        .map((server) => server.trim())
-        .filter(Boolean),
-    });
-    const rpcPortValue = Number(document.querySelector("#xtreme-rpc-port").value) || 0;
-    await invoke("set_xtreme_rpc_settings", {
-      enabled: document.querySelector("#xtreme-rpc-enabled").checked,
-      autoStart: document.querySelector("#xtreme-rpc-auto-start").checked,
-      port: rpcPortValue > 0 ? rpcPortValue : null,
-    });
-    for (const input of document.querySelectorAll("[data-association]")) {
-      if (!input.disabled && input.dataset.initial !== String(input.checked)) await invoke("set_association", {
-        id: input.dataset.association,
-        enabled: input.checked,
-      });
-    }
-    settingsDialog.close();
+    localStorage.setItem("apocalipse.schedule.enabled", String(document.querySelector("#schedule-enabled").checked));
   } catch (error) {
     reportUiError("main", "save-settings", error);
+    window.alert(t("settingsWriteFailed") + "\n" + operation + " · " + String(error));
+    return;
   } finally {
-    button.disabled = false;
+    savingSettings = panel.inert = button.disabled = false;
   }
+  settingsDialog.close();
 };
-document.querySelector("#open-bandwidth-panel").onclick = () => bandwidthDialog.showModal();
+document.querySelector("#open-bandwidth-panel").onclick = async () => {
+  const revision = settingsRevision;
+  try {
+    const limits = await invoke("get_transfer_limits");
+    if (revision !== settingsRevision || !settingsBaseline || savingSettings || bandwidthDialog.open) return;
+    document.querySelector("#global-bandwidth-limit").value = (limits.globalBandwidthLimit / 1048576).toFixed(1);
+    bandwidthDialog.showModal();
+  } catch (error) { window.alert(String(error)); }
+};
 document.querySelectorAll("[data-bandwidth-close]").forEach((button) => button.onclick = () => bandwidthDialog.close());
 document.querySelector("#save-bandwidth").onclick = async (event) => {
   const button = event.currentTarget;

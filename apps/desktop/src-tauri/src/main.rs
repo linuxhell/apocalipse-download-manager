@@ -5558,22 +5558,31 @@ fn write_file_atomically(path: &Path, data: &[u8]) -> std::io::Result<()> {
 }
 
 /// Reads a JSON state file. When the file exists but cannot be parsed, it is
-/// moved aside as `<name>.corrupt-<epoch>` before the caller falls back to a
+/// moved aside as `<name>.corrupt-<epoch>-<uuid>` before the caller falls back to a
 /// default, so that fallback never overwrites the only copy of the data.
-fn read_json_state_file<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
-    let data = fs::read(path).ok()?;
+fn read_json_state_file<T: serde::de::DeserializeOwned>(path: &Path) -> std::io::Result<Option<T>> {
+    let data = match fs::read(path) {
+        Ok(data) => data,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
     match serde_json::from_slice::<serde_json::Value>(&data).and_then(|mut value| {
         legacy_engine::migrate(&mut value);
         serde_json::from_value(value)
     }) {
-        Ok(value) => Some(value),
+        Ok(value) => Ok(Some(value)),
         Err(_) => {
-            if let Some(file_name) = path.file_name() {
-                let mut preserved = file_name.to_os_string();
-                preserved.push(format!(".corrupt-{}", epoch_seconds()));
-                let _ = fs::rename(path, path.with_file_name(preserved));
-            }
-            None
+            let file_name = path
+                .file_name()
+                .ok_or_else(|| std::io::Error::other("missing settings filename"))?;
+            let mut preserved = file_name.to_os_string();
+            preserved.push(format!(
+                ".corrupt-{}-{}",
+                epoch_seconds(),
+                uuid::Uuid::new_v4()
+            ));
+            fs::rename(path, path.with_file_name(preserved))?;
+            Ok(None)
         }
     }
 }
@@ -16431,12 +16440,15 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"[4]");
         // No temporary siblings are left behind.
         assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
-        assert_eq!(read_json_state_file::<Vec<u8>>(&path), Some(vec![4]));
+        assert_eq!(
+            read_json_state_file::<Vec<u8>>(&path).unwrap(),
+            Some(vec![4])
+        );
 
         // A truncated file (what an interrupted plain write leaves) is moved
         // aside rather than silently replaced by the caller's default.
         fs::write(&path, b"[{\"id\":").unwrap();
-        assert_eq!(read_json_state_file::<Vec<u8>>(&path), None);
+        assert_eq!(read_json_state_file::<Vec<u8>>(&path).unwrap(), None);
         assert!(!path.exists());
         let preserved = fs::read_dir(&root)
             .unwrap()
@@ -16446,9 +16458,11 @@ mod tests {
         assert_eq!(preserved.len(), 1);
         assert!(preserved[0].starts_with("queue.json.corrupt-"));
 
+        // Read failures cannot be treated as a missing settings file.
+        assert!(read_json_state_file::<Vec<u8>>(&root).is_err());
         // A missing file is simply absent, nothing to preserve.
         assert_eq!(
-            read_json_state_file::<Vec<u8>>(&root.join("none.json")),
+            read_json_state_file::<Vec<u8>>(&root.join("none.json")).unwrap(),
             None
         );
         fs::remove_dir_all(root).unwrap();
