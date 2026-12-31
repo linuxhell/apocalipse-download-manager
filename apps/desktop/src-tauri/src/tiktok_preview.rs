@@ -13,7 +13,7 @@ use std::{
     },
     time::Duration,
 };
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -294,7 +294,7 @@ pub(super) fn open(app: &tauri::AppHandle, mut request: MediaPreviewRequest) -> 
         );
         if error && !first_error.swap(true, Ordering::SeqCst) {
             super::show_main_window(&report_app);
-            let _ = report_app.emit("media-preview-error", detail);
+            super::window_memory::emit(&report_app, "media-preview-error", detail);
         }
     });
     // Verify the selected stream before opening VLC. Starting a process alone

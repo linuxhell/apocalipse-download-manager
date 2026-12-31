@@ -31,7 +31,13 @@ if (window.__TAURI__?.event?.listen) {
 // Independent Link and ED2K/Kad windows must not trigger it.
 window.addEventListener("load", () => {
   if (document.body.classList.contains("link-window") || document.body.classList.contains("ed2k-window")) return;
-  requestAnimationFrame(() => requestAnimationFrame(() => {
+  let reported = false;
+  const ready = () => {
+    if (reported) return;
+    reported = true;
     try { window.__TAURI__?.core?.invoke("main_window_ready").catch(() => {}); } catch {}
-  }));
+  };
+  requestAnimationFrame(() => requestAnimationFrame(ready));
+  // Some WebViews draw no frame at all while their window is invisible.
+  setTimeout(ready, 150);
 });

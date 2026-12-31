@@ -277,7 +277,10 @@ pub fn spawn_sync_upnp(app: tauri::AppHandle) {
 
 /// Removes the router mappings when the application exits.
 pub fn release_on_exit(app: &tauri::AppHandle) {
-    let state = app.state::<Ed2kState>();
+    // A second instance exits before it has any state.
+    let Some(state) = app.try_state::<Ed2kState>() else {
+        return;
+    };
     let upnp = state.net.upnp.clone();
     tauri::async_runtime::block_on(async move {
         let _ = tokio::time::timeout(Duration::from_secs(5), upnp.release()).await;

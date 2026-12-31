@@ -224,7 +224,7 @@ fn report_error(app: &tauri::AppHandle, trace: &str, message: &str) {
         &format!("trace={trace} {message}"),
     );
     super::show_main_window(app);
-    let _ = app.emit("media-preview-error", message);
+    super::window_memory::emit(app, "media-preview-error", message);
 }
 fn network(settings: &UserSettings) -> Result<reqwest::ClientBuilder, String> {
     DownloadEngine::network_client_builder(

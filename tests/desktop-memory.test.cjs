@@ -30,37 +30,78 @@ test("thumbnail data and retry URLs stay bounded across a long history", () => {
   assert.equal(data.chars, 0);
 });
 
-test("tray stops queue polling, keeps scheduling and resumes once visible", async () => {
-  const timers = new Map();
+const flush = () => new Promise(resolve => setImmediate(resolve));
+
+function backgroundPage(overrides = {}) {
+  const page = { timers: new Map(), calls: [], reads: 0, dialogOpen: false, released: false, window: {}, cache: new Map([["key", "data"]]) };
+  page.document = { hidden: false, addEventListener(_, cb) { page.visibility = cb; }, querySelector: () => (page.dialogOpen ? {} : null) };
+  page.context = {
+    window: page.window, document: page.document, thumbnailDataCache: page.cache, refreshPreviewButtons() {}, reportUiError() {},
+    setInterval(fn, ms) { page.timers.set(ms, fn); return ms; }, clearInterval(ms) { page.timers.delete(ms); },
+    setTimeout(fn, ms) { page.timers.set(ms, fn); return ms; }, clearTimeout(ms) { page.timers.delete(ms); },
+    async refreshDownloads() { page.reads++; },
+    localStorage: { getItem: key => ({ "apocalipse.schedule.enabled": "true", "apocalipse.schedule.start": "22:00" })[key] ?? null },
+    commandsInFlight: 0, consumingBridgeDownload: false, consumingBrowserAssistedDownload: false,
+    clipboardMonitorPrimed: true, lastClipboardLink: "https://a.test/x",
+    async invoke(cmd, args) { page.calls.push([cmd, args]); return cmd === "release_main_window" ? page.released : null; },
+    ...overrides
+  };
+  vm.runInNewContext(section("let nativeBackground", 'setInterval(async () => {\n  try {\n    const link'), page.context);
+  return page;
+}
+
+test("tray stops queue polling and resumes once visible", async () => {
+  const page = backgroundPage();
+  await page.timers.get(250)();
+  assert.equal(page.reads, 1); // concurrent tick skipped
+  page.window.setAdmBackground(true);
+  assert.equal(page.cache.size, 0);
+  assert.ok(!page.timers.has(250));
+  page.document.hidden = true;
+  page.window.setAdmBackground(false);
+  assert.equal(page.reads, 1);
+  page.document.hidden = false;
+  page.visibility();
+  page.visibility();
+  assert.equal(page.reads, 2);
+  assert.ok(page.timers.has(250));
+});
+
+test("the schedule kept by older versions is handed over once", async () => {
+  const page = backgroundPage();
+  await flush();
+  assert.deepEqual(page.calls.map(([cmd]) => cmd), ["get_download_schedule", "set_download_schedule"]);
+  assert.deepEqual({ ...page.calls[1][1].schedule }, { enabled: true, start: "22:00", end: "23:59" });
   const calls = [];
-  const window = {};
-  let visibility, reads = 0;
-  const document = { hidden: false, addEventListener(_, cb) { visibility = cb; } };
-  const cache = new Map([["key", "data"]]);
-  vm.runInNewContext(section("let nativeBackground", "}, 5000);") + "}, 5000);", {
-    window, document, thumbnailDataCache: cache, refreshPreviewButtons() {},
-    setInterval(fn, ms) { timers.set(ms, fn); return ms; },
-    clearInterval(ms) { timers.delete(ms); },
-    async refreshDownloads() { reads++; },
-    localStorage: { getItem(key) { return key.endsWith("enabled") ? "true" : null; } },
-    downloads: [], schedulerPaused: new Set([7]), stateKey: s => s,
-    async invoke(cmd) { calls.push(cmd); return [{ id: 7, state: "paused" }]; }
-  });
-  await timers.get(250)();
-  assert.equal(reads, 1); // concurrent tick skipped
-  window.setAdmBackground(true);
-  assert.equal(cache.size, 0);
-  assert.ok(!timers.has(250));
-  await timers.get(5000)();
-  assert.deepEqual(calls, ["list_downloads", "resume_download"]);
-  document.hidden = true;
-  window.setAdmBackground(false);
-  assert.equal(reads, 1);
-  document.hidden = false;
-  visibility();
-  visibility();
-  assert.equal(reads, 2);
-  assert.ok(timers.has(250));
+  backgroundPage({ async invoke(cmd) { calls.push(cmd); return { enabled: false }; } });
+  await flush();
+  assert.ok(!calls.includes("set_download_schedule"));
+});
+
+test("a hidden page releases itself only when nothing would be lost", async () => {
+  const page = backgroundPage();
+  await flush();
+  const releases = () => page.calls.filter(([cmd]) => cmd === "release_main_window");
+  const elapse = async () => { const run = page.timers.get(30000); page.timers.delete(30000); await run(); };
+  assert.ok(!page.timers.has(30000));
+  page.window.setAdmBackground(true);
+  page.dialogOpen = true;
+  await elapse();
+  assert.equal(releases().length, 0);
+  page.dialogOpen = false;
+  page.context.commandsInFlight = 1;
+  await elapse();
+  assert.equal(releases().length, 0);
+  page.context.commandsInFlight = 0;
+  await elapse(); // refused, for example while only minimized
+  assert.deepEqual({ ...releases()[0][1] }, { lastClipboardLink: "https://a.test/x" });
+  assert.ok(page.timers.has(30000));
+  page.window.setAdmBackground(false);
+  assert.ok(!page.timers.has(30000));
+  page.window.setAdmBackground(true);
+  page.released = true;
+  await elapse();
+  assert.ok(!page.timers.has(30000));
 });
 
 test("late About media cannot restart playback after leaving the page", async () => {

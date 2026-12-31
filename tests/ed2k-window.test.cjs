@@ -136,7 +136,7 @@ test('opening an independent ED2K window does not show or resize the main window
     const calls=[];let loaded;
     const window={addEventListener:(_,fn)=>{loaded=fn;},__TAURI__:{core:{invoke:async name=>{calls.push(name);}}}};
     const document={documentElement:{dataset:{}},body:{classList:{contains:name=>name===bodyClass}}};
-    vm.runInNewContext(code,{window,document,localStorage:{getItem:()=>null},requestAnimationFrame:fn=>fn()});
+    vm.runInNewContext(code,{window,document,localStorage:{getItem:()=>null},requestAnimationFrame:fn=>fn(),setTimeout:fn=>fn()});
     loaded();assert.deepEqual(calls,bodyClass?[]:['main_window_ready']);
   }
 });

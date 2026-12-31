@@ -707,7 +707,6 @@ const busyIds = new Set();
 const selectedIds = new Set();
 const speedSamples = new Map();
 const SPEED_EWMA_SECONDS = 2.0;
-const schedulerPaused = new Set();
 let selectionPointerActive = false;
 let historyQuery = "";
 for (const [language, entries] of Object.entries(window.AdmConversionCatalogs || {})) Object.assign(catalogs[language], entries);
@@ -758,7 +757,8 @@ document.addEventListener("click", (event) => {
     action: control.dataset?.action || control.dataset?.toolUpdate || control.dataset?.page || null,
   });
 }, true);
-const quietCommands = new Set(["list_downloads", "read_general_log", "get_bridge_pairing", "read_clipboard_link", "take_bridge_download", "take_browser_assisted_download", "diagnostics_status"]);
+let commandsInFlight = 0;
+const quietCommands = new Set(["release_main_window", "list_downloads", "read_general_log", "get_bridge_pairing", "read_clipboard_link", "take_bridge_download", "take_browser_assisted_download", "diagnostics_status"]);
 const invoke = (command, args = {}) => {
   const bridge = window.__TAURI__?.core?.invoke;
   if (!bridge) throw new Error("Desktop bridge unavailable in preview");
@@ -776,7 +776,8 @@ const invoke = (command, args = {}) => {
   if (command !== "record_ui_diagnostic" && command !== "record_diagnostics_ui") {
     recordStructuredUi(bridge, "command_started", { ...detailBase, level: "DEBUG" });
   }
-  return bridge(command, args).then((result) => {
+  commandsInFlight += 1;
+  return bridge(command, args).finally(() => { commandsInFlight -= 1; }).then((result) => {
     if (command !== "record_ui_diagnostic" && command !== "record_diagnostics_ui") {
       recordStructuredUi(bridge, "command_completed", {
         ...detailBase,
@@ -2266,9 +2267,11 @@ const openSettings = async (target = "general") => {
     ]);
     document.querySelector("#autostart").checked = autostart.enabled;
     document.querySelector("#adaptive-efficiency").checked = limits.adaptiveEfficiency;
-    document.querySelector("#schedule-enabled").checked = localStorage.getItem("apocalipse.schedule.enabled") === "true";
-    document.querySelector("#schedule-start").value = localStorage.getItem("apocalipse.schedule.start") || "00:00";
-    document.querySelector("#schedule-end").value = localStorage.getItem("apocalipse.schedule.end") || "23:59";
+    await scheduleHandedOver;
+    const schedule = await invoke("get_download_schedule");
+    document.querySelector("#schedule-enabled").checked = Boolean(schedule?.enabled);
+    document.querySelector("#schedule-start").value = schedule?.start || "00:00";
+    document.querySelector("#schedule-end").value = schedule?.end || "23:59";
     for (const association of associations) {
       const input = document.querySelector(`[data-association="${association.id}"]`);
       input.checked = association.enabled;
@@ -2367,9 +2370,11 @@ document.querySelector("#save-settings").onclick = async () => {
   if (!directory.reportValidity()) return;
   button.disabled = true;
   try {
-    localStorage.setItem("apocalipse.schedule.enabled", String(document.querySelector("#schedule-enabled").checked));
-    localStorage.setItem("apocalipse.schedule.start", document.querySelector("#schedule-start").value);
-    localStorage.setItem("apocalipse.schedule.end", document.querySelector("#schedule-end").value);
+    await invoke("set_download_schedule", { schedule: {
+      enabled: document.querySelector("#schedule-enabled").checked,
+      start: document.querySelector("#schedule-start").value || "00:00",
+      end: document.querySelector("#schedule-end").value || "23:59",
+    } });
     await invoke("set_default_download_directory", { path: directory.value });
     await invoke("set_autostart", {
       enabled: document.querySelector("#autostart").checked,
@@ -3057,6 +3062,8 @@ translate();
 let nativeBackground = false;
 let background = Boolean(document.hidden);
 let queuePoll = null;
+const RELEASE_AFTER_MS = 30000;
+let releaseTimer = null;
 let polling = false;
 window.admInBackground = () => background;
 async function pollVisibleQueue() {
@@ -3072,7 +3079,10 @@ function updateQueueVisibility() {
     queuePoll = null;
     thumbnailDataCache.clear();
     lastDownloadRenderSignature = "";
+    scheduleRelease();
   } else if (queuePoll === null) {
+    clearTimeout(releaseTimer);
+    releaseTimer = null;
     void pollVisibleQueue();
     queuePoll = setInterval(pollVisibleQueue, 250);
   }
@@ -3084,35 +3094,36 @@ window.setAdmBackground = (hidden) => {
 document.addEventListener("visibilitychange", updateQueueVisibility);
 updateQueueVisibility();
 setInterval(refreshPreviewButtons, 1500);
-setInterval(async () => {
-  if (localStorage.getItem("apocalipse.schedule.enabled") !== "true") return;
-  const now = new Date();
-  const current = now.getHours() * 60 + now.getMinutes();
-  const minutes = (value) => { const [h, m] = value.split(":").map(Number); return h * 60 + m; };
-  const start = minutes(localStorage.getItem("apocalipse.schedule.start") || "00:00");
-  const end = minutes(localStorage.getItem("apocalipse.schedule.end") || "23:59");
-  const allowed = start <= end ? current >= start && current <= end : current >= start || current <= end;
-  // The scheduler still needs fresh states while UI polling is stopped.
-  let scheduledTasks = downloads;
-  if (background) {
-    try { scheduledTasks = await invoke("list_downloads"); }
-    catch (error) { reportUiError("main", "scheduler", error); return; }
-  }
-  for (const task of scheduledTasks) {
-    const key = stateKey(task.state);
-    if (!allowed && key === "downloading" && !schedulerPaused.has(task.id)) {
-      schedulerPaused.add(task.id);
-      invoke("pause_download", { id: task.id }).catch(error => reportUiError("main", "enqueue", error));
-    } else if (allowed && key === "paused" && schedulerPaused.delete(task.id)) {
-      invoke("resume_download", { id: task.id }).catch(error => reportUiError("main", "enqueue", error));
-    }
-  }
-}, 5000);
+// Older versions kept the schedule in this page, which is now unloaded in the tray.
+async function handOverSchedule() {
+  if (await invoke("get_download_schedule")) return;
+  await invoke("set_download_schedule", { schedule: {
+    enabled: localStorage.getItem("apocalipse.schedule.enabled") === "true",
+    start: localStorage.getItem("apocalipse.schedule.start") || "00:00",
+    end: localStorage.getItem("apocalipse.schedule.end") || "23:59",
+  } });
+}
+const scheduleHandedOver = handOverSchedule().then(() => true).catch(error => { reportUiError("main", "scheduler", error); return false; });
+// In the tray, give back the memory of this page. Work the user has open stays.
+async function releaseWhenIdle() {
+  releaseTimer = null;
+  if (!background) return;
+  try {
+    if (!document.querySelector("dialog[open]") && commandsInFlight === 0 && !consumingBridgeDownload
+      && !consumingBrowserAssistedDownload && await scheduleHandedOver
+      && await invoke("release_main_window", { lastClipboardLink: clipboardMonitorPrimed ? lastClipboardLink : null })) return;
+  } catch (error) { reportUiError("main", "releaseWhenIdle", error); }
+  if (background) scheduleRelease();
+}
+function scheduleRelease() {
+  if (releaseTimer === null) releaseTimer = setTimeout(releaseWhenIdle, RELEASE_AFTER_MS);
+}
 setInterval(async () => {
   try {
     const link = await invoke("read_clipboard_link");
     if (!clipboardMonitorPrimed) {
-      lastClipboardLink = link || "";
+      // A link copied while this page was unloaded still differs from the baseline.
+      lastClipboardLink = await invoke("take_clipboard_baseline") ?? (link || "");
       clipboardMonitorPrimed = true;
       return;
     }
@@ -3262,12 +3273,11 @@ setInterval(consumeBridgeDownload, 400);
 window.__TAURI__?.event?.listen?.("bridge-download-ready", consumeBridgeDownload).catch(error => reportUiError("main", "consumeBridgeDownload", error));
 // Blob bytes are already committed to the queue by append_blob_chunk.
 // Use the same 250 ms snapshot as other downloads instead of repainting per chunk.
-window.__TAURI__?.event?.listen?.("media-preview-error", (event) => {
+const pageEventHandlers = { "media-preview-error": (event) => {
   const prefix = locale === "pt-BR" ? "Falha na pr\u00e9-visualiza\u00e7\u00e3o. Consulte Logs para os detalhes."
     : locale === "zh-CN" ? "\u9884\u89c8\u5931\u8d25\u3002\u8bf7\u67e5\u770b\u65e5\u5fd7\u3002" : "Preview failed. See Logs for details.";
   window.alert(`${prefix}\n${String(event.payload || "preview_failed")}`);
-}).catch(error => reportUiError("main", "consumeBridgeDownload", error));
-window.__TAURI__?.event?.listen?.("recording-completed", async (event) => {
+}, "recording-completed": async (event) => {
   try {
     await invoke("activate_main_window");
     await refreshDownloads();
@@ -3280,7 +3290,12 @@ window.__TAURI__?.event?.listen?.("recording-completed", async (event) => {
     document.querySelector("#export-audio-codec").value = "copy";
     if (!exportDialog.open) exportDialog.showModal();
   } catch (error) { reportUiError("main", "consumeBridgeDownload", error); }
-}).catch(error => reportUiError("main", "consumeBridgeDownload", error));
+} };
+// The window may have been opened for one of these: collect what came before the listeners.
+Promise.all(Object.entries(pageEventHandlers).map(([name, handler]) => window.__TAURI__?.event?.listen?.(name, handler)))
+  .then(() => invoke("take_page_events"))
+  .then(events => { for (const [name, payload] of events || []) pageEventHandlers[name]?.({ payload }); })
+  .catch(error => reportUiError("main", "consumeBridgeDownload", error));
 const bridgeStatusStartedAt = Date.now();
 let bridgeEverConnected = false;
 async function refreshBridgeStatus() {

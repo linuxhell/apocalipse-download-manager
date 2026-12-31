@@ -11,6 +11,7 @@
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "Apocalipse Download Manager",
         "width": 980,
         "height": 620,

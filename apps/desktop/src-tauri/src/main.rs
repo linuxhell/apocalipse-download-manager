@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod background_tasks;
 mod queue;
 mod window_memory;
 use queue::*;
@@ -401,6 +402,9 @@ fn requires_native_http_compatibility(url: &str) -> bool {
 
 #[derive(Clone, Deserialize, Serialize)]
 struct UserSettings {
+    /// None until the page hands over the schedule older versions kept in it.
+    #[serde(default)]
+    download_schedule: Option<background_tasks::DownloadSchedule>,
     #[serde(default)]
     transfer_policy: transfer_policy::Policy,
     download_directory: Option<PathBuf>,
@@ -548,6 +552,7 @@ fn default_link_password() -> String {
 impl Default for UserSettings {
     fn default() -> Self {
         Self {
+            download_schedule: None,
             transfer_policy: Default::default(),
             download_directory: None,
             capture_clipboard: false,
@@ -12295,31 +12300,12 @@ fn copy_bridge_token(app: tauri::AppHandle, state: State<'_, AppState>) -> Resul
         .map_err(|error| error.to_string())
 }
 
-static START_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-fn reveal_main_window_after_start(app: &tauri::AppHandle) {
-    if START_HIDDEN.load(std::sync::atomic::Ordering::SeqCst) {
-        return;
-    }
-    let handle = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        if let Some(window) = handle.get_webview_window("main") {
-            if !window.is_visible().unwrap_or(true) {
-                let _ = window.show();
-                window_memory::set_background(&window, false);
-                let _ = window.set_focus();
-            }
-        }
-    });
-}
-
 /// Called by the UI once the page has painted: shows the (initially invisible)
 /// main window unless the app was started hidden in the tray.
 #[tauri::command]
-fn main_window_ready(app: tauri::AppHandle) {
-    reveal_main_window_after_start(&app);
-    if let Some(window) = app.get_webview_window("main") {
-        window_memory::page_ready(&window);
+fn main_window_ready(app: tauri::AppHandle, window: tauri::WebviewWindow) {
+    if window.label() == "main" {
+        window_memory::painted(&app, &window);
     }
 }
 
@@ -12395,6 +12381,11 @@ fn set_download_dialog_expanded(app: tauri::AppHandle, expanded: bool) {
 }
 
 fn show_main_window(app: &tauri::AppHandle) {
+    window_memory::open(app);
+}
+
+/// Brings the existing main window to the front.
+fn present(app: &tauri::AppHandle) {
     let main_app = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(window) = main_app.get_webview_window("main") {
@@ -13415,7 +13406,7 @@ fn finish_blob_upload(app: &tauri::AppHandle, request: BlobFinish) -> Result<(),
         .remove(&upload.task_id);
     show_main_window(app);
     if upload.recording {
-        let _ = app.emit("recording-completed", upload.task_id);
+        window_memory::emit(app, "recording-completed", upload.task_id);
     }
     Ok(())
 }
@@ -14591,6 +14582,7 @@ fn main() {
                 }));
                 write_settings(&settings_path, &initial_settings).map_err(std::io::Error::other)?;
             }
+            let schedule_unknown = initial_settings.download_schedule.is_none();
             let (show_label, quit_label) = tray_labels(&initial_settings.language);
             let show = MenuItem::with_id(app, "show", show_label, true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", quit_label, true, None::<&str>)?;
@@ -14733,24 +14725,14 @@ fn main() {
             if restart {
                 start_next_queued(app.handle());
             }
-            apply_window_icon(app.handle());
-            // The main window is created invisible (tauri.conf.json) so neither a
-            // hidden autostart nor a normal launch flashes a blank white window
-            // while the page loads. A normal launch shows it once the UI calls
-            // `main_window_ready`; the timer below is only a safety net.
-            let start_hidden = std::env::args().any(|argument| argument == "--hidden");
-            START_HIDDEN.store(start_hidden, std::sync::atomic::Ordering::SeqCst);
-            if start_hidden {
-                if let Some(window) = app.get_webview_window("main") {
-                    window_memory::set_background(&window, true);
-                }
-            }
-            if !start_hidden {
-                let handle = app.handle().clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_secs(5));
-                    reveal_main_window_after_start(&handle);
-                });
+            background_tasks::start(app.handle())?;
+            // The window starts invisible (tauri.conf.json) and is shown once the
+            // page has painted, so it never flashes blank. Started in the tray,
+            // the page is not even loaded, except once to hand over the schedule.
+            if !std::env::args().any(|argument| argument == "--hidden") {
+                show_main_window(app.handle());
+            } else if schedule_unknown {
+                window_memory::load_hidden(app.handle());
             }
             Ok(())
         })
@@ -14759,12 +14741,17 @@ fn main() {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     // The startup fallback must not reopen a window the user just closed.
-                    START_HIDDEN.store(true, Ordering::SeqCst);
+                    window_memory::closed_to_tray();
                     if window.hide().is_ok() {
                         if let Some(main) = window.get_webview_window("main") {
                             window_memory::set_background(&main, true);
                         }
                     }
+                } else if matches!(event, tauri::WindowEvent::Destroyed) {
+                    if let Ok(mut geometry) = DOWNLOAD_WINDOW_GEOMETRY.lock() {
+                        *geometry = None;
+                    }
+                    window_memory::destroyed(window.app_handle());
                 } else if matches!(
                     event,
                     tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(_)
@@ -14889,6 +14876,11 @@ fn main() {
             ed2k_ui::shares::ed2k_share_rescan,
             ed2k_ui::shares::ed2k_share_set_limits,
             main_window_ready,
+            window_memory::release_main_window,
+            window_memory::take_page_events,
+            background_tasks::take_clipboard_baseline,
+            background_tasks::get_download_schedule,
+            background_tasks::set_download_schedule,
             resolve_archive_conflict,
             check_file_conflict,
             remove_existing_file,
@@ -14943,6 +14935,17 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("failed to build Apocalipse Download Manager")
         .run(|_app, _event| {
+            // Without windows ADM keeps working in the tray; only "Quit" ends it.
+            if let tauri::RunEvent::ExitRequested {
+                code: None, api, ..
+            } = &_event
+            {
+                api.prevent_exit();
+            }
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = _event {
+                show_main_window(_app);
+            }
             if let tauri::RunEvent::Exit = _event {
                 // Take the forwarded ports off the router again.
                 ed2k_ui::network::release_on_exit(_app);
