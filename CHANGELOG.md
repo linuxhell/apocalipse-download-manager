@@ -1,5 +1,11 @@
 # Apocalipse Download Manager
 
+## 0.10.4 — 2026-12-31
+
+- Na bandeja, o ADM descarrega a janela da memória depois de 30 segundos e a recria quando for preciso. Iniciado já na bandeja, ele nem a carrega.
+- O agendamento e a captura da área de transferência passam a rodar no programa e continuam ativos sem a janela.
+- As extensões continuam na versão 0.3.222.
+
 ## 0.10.3 — 2026-12-31
 
 - Ao minimizar o ADM ou enviá-lo para a bandeja, o aplicativo solicita ao WebView2 que reduza o uso de memória no Windows e pausa a atualização visual da fila. Downloads e agendamentos continuam ativos.
