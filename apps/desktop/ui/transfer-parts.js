@@ -106,7 +106,7 @@
   if (typeof document !== "undefined") {
     let cursor = 0;
     setInterval(() => {
-      if (document.visibilityState === "hidden") return;
+      if (document.visibilityState === "hidden" || window.admInBackground?.()) return;
       const open = [...document.querySelectorAll(".task-parts[open]")];
       for (let i = 0; i < Math.min(4, open.length); i++) {
         void open[(cursor + i) % open.length].refreshParts?.();

@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod queue;
+mod window_memory;
 use queue::*;
 mod settings;
 use settings::*;
@@ -1016,11 +1017,6 @@ fn about_media_snapshot() -> AboutMedia {
 #[tauri::command]
 fn get_about_media() -> AboutMedia {
     about_media_snapshot()
-}
-
-#[tauri::command]
-fn get_about_background() -> String {
-    about_data_url(ABOUT_BACKGROUND_PNG, "image/png")
 }
 
 fn link_roots() -> Vec<LinkFileEntry> {
@@ -12310,6 +12306,7 @@ fn reveal_main_window_after_start(app: &tauri::AppHandle) {
         if let Some(window) = handle.get_webview_window("main") {
             if !window.is_visible().unwrap_or(true) {
                 let _ = window.show();
+                window_memory::set_background(&window, false);
                 let _ = window.set_focus();
             }
         }
@@ -12321,6 +12318,9 @@ fn reveal_main_window_after_start(app: &tauri::AppHandle) {
 #[tauri::command]
 fn main_window_ready(app: tauri::AppHandle) {
     reveal_main_window_after_start(&app);
+    if let Some(window) = app.get_webview_window("main") {
+        window_memory::page_ready(&window);
+    }
 }
 
 // The download form temporarily borrows more height, then restores the user's window.
@@ -12410,6 +12410,7 @@ fn show_main_window(app: &tauri::AppHandle) {
             }
             let _ = window.show();
             let _ = window.unminimize();
+            window_memory::set_background(&window, false);
             let _ = window.set_always_on_top(true);
             let _ = window.set_focus();
             let _ = window.set_always_on_top(false);
@@ -14739,6 +14740,11 @@ fn main() {
             // `main_window_ready`; the timer below is only a safety net.
             let start_hidden = std::env::args().any(|argument| argument == "--hidden");
             START_HIDDEN.store(start_hidden, std::sync::atomic::Ordering::SeqCst);
+            if start_hidden {
+                if let Some(window) = app.get_webview_window("main") {
+                    window_memory::set_background(&window, true);
+                }
+            }
             if !start_hidden {
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
@@ -14752,7 +14758,20 @@ fn main() {
             if window.label() == "main" {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
-                    let _ = window.hide();
+                    // The startup fallback must not reopen a window the user just closed.
+                    START_HIDDEN.store(true, Ordering::SeqCst);
+                    if window.hide().is_ok() {
+                        if let Some(main) = window.get_webview_window("main") {
+                            window_memory::set_background(&main, true);
+                        }
+                    }
+                } else if matches!(
+                    event,
+                    tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(_)
+                ) {
+                    if let Some(main) = window.get_webview_window("main") {
+                        window_memory::sync(&main);
+                    }
                 }
             }
         })
@@ -14767,7 +14786,6 @@ fn main() {
             get_link_transfer_progress,
             is_local_link_target,
             get_about_media,
-            get_about_background,
             authenticate_local_link_account,
             authenticate_remote_link_account,
             list_link_shares,

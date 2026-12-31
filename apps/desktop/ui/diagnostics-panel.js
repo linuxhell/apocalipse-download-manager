@@ -39,7 +39,7 @@
     controls.querySelector('.diag-health').textContent = lines.join('\n');
   }
   async function refresh() {
-    if (busy || panel.hidden) return;
+    if (busy || panel.hidden || window.admInBackground?.()) return;
     try { status=await invokeNative('diagnostics_status'); paint(); } catch { controls.querySelector('.diag-health').textContent = (healthWords[typeof locale === 'string' ? locale : 'en'] || healthWords.en).unavailable; }
   }
   controls.addEventListener('click',async event=>{

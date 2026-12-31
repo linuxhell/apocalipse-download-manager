@@ -758,11 +758,12 @@ document.addEventListener("click", (event) => {
     action: control.dataset?.action || control.dataset?.toolUpdate || control.dataset?.page || null,
   });
 }, true);
+const quietCommands = new Set(["list_downloads", "read_general_log", "get_bridge_pairing", "read_clipboard_link", "take_bridge_download", "take_browser_assisted_download", "diagnostics_status"]);
 const invoke = (command, args = {}) => {
   const bridge = window.__TAURI__?.core?.invoke;
   if (!bridge) throw new Error("Desktop bridge unavailable in preview");
+  if (quietCommands.has(command)) return bridge(command, args);
   const started = performance.now();
-  const quiet = new Set(["list_downloads", "read_general_log", "get_bridge_pairing", "read_clipboard_link", "take_bridge_download", "diagnostics_status"]);
   const traceId = freshUiTrace();
   const taskId = typeof args?.id === "string" ? args.id : null;
   const detailBase = {
@@ -772,11 +773,11 @@ const invoke = (command, args = {}) => {
     command,
     argKeys: Object.keys(args || {}).sort(),
   };
-  if (!quiet.has(command) && command !== "record_ui_diagnostic" && command !== "record_diagnostics_ui") {
+  if (command !== "record_ui_diagnostic" && command !== "record_diagnostics_ui") {
     recordStructuredUi(bridge, "command_started", { ...detailBase, level: "DEBUG" });
   }
   return bridge(command, args).then((result) => {
-    if (!quiet.has(command) && command !== "record_ui_diagnostic" && command !== "record_diagnostics_ui") {
+    if (command !== "record_ui_diagnostic" && command !== "record_diagnostics_ui") {
       recordStructuredUi(bridge, "command_completed", {
         ...detailBase,
         level: "DEBUG",
@@ -786,7 +787,7 @@ const invoke = (command, args = {}) => {
     }
     return result;
   }).catch((error) => {
-    if (!quiet.has(command) && command !== "record_ui_diagnostic" && command !== "record_diagnostics_ui") {
+    if (command !== "record_ui_diagnostic" && command !== "record_diagnostics_ui") {
       recordStructuredUi(bridge, "command_failed", {
         ...detailBase,
         level: "ERROR",
@@ -885,9 +886,40 @@ function visibleDownloads() {
   return visible;
 }
 
-const thumbnailDataCache = new Map();
+// Bound both the number of retained URLs and the size of encoded images.
+class ThumbnailCache extends Map {
+  constructor(limit, budget) {
+    super();
+    this.limit = limit;
+    this.budget = budget;
+    this.chars = 0;
+  }
+  cost(key, value) {
+    return key.length + (typeof value === "string" ? value.length : 0);
+  }
+  delete(key) {
+    if (!this.has(key)) return false;
+    this.chars -= this.cost(key, this.get(key));
+    return super.delete(key);
+  }
+  clear() {
+    this.chars = 0;
+    super.clear();
+  }
+  set(key, value) {
+    this.delete(key);
+    const cost = this.cost(key, value);
+    if (cost > this.budget) return this;
+    while (this.size >= this.limit || this.chars + cost > this.budget) {
+      this.delete(this.keys().next().value);
+    }
+    this.chars += cost;
+    return super.set(key, value);
+  }
+}
+const thumbnailDataCache = new ThumbnailCache(64, 2 * 1024 * 1024);
 const thumbnailPending = new Map();
-const thumbnailRetryAfter = new Map();
+const thumbnailRetryAfter = new ThumbnailCache(128, 256 * 1024);
 
 async function resolveCachedThumbnail(url) {
   if (!url) return null;
@@ -899,7 +931,7 @@ async function resolveCachedThumbnail(url) {
   const pending = invoke("resolve_thumbnail", { url })
     .then((resolved) => {
       if (resolved) {
-        thumbnailDataCache.set(url, resolved);
+        if (!window.admInBackground?.()) thumbnailDataCache.set(url, resolved);
         thumbnailRetryAfter.delete(url);
         return resolved;
       }
@@ -1434,7 +1466,7 @@ function updateSelectionControls() {
 }
 
 function refreshPreviewButtons() {
-  if (document.hidden) return;
+  if (document.hidden || window.admInBackground?.()) return;
   for (const row of document.querySelectorAll("#download-list > .download-row")) row.checkPreview?.();
 }
 
@@ -1543,24 +1575,28 @@ document.querySelector("#import-list").onclick = async (event) => {
   } catch (error) { reportUiError("main", "import-list", error); }
   finally { button.disabled = false; }
 };
-async function applyAboutMedia(media) {
+let aboutRevision = 0;
+async function loadAboutMedia() {
+  const revision = ++aboutRevision;
+  const media = await invoke("get_about_media");
+  if (revision !== aboutRevision) return;
   const panel = document.querySelector("#about-panel");
-  const photo = document.querySelector("#about-creator-photo");
-  const audio = document.querySelector("#about-audio");
   if (media?.backgroundDataUrl) panel.style.setProperty("--about-background", `url("${media.backgroundDataUrl}")`);
-  if (media?.photoDataUrl) photo.src = media.photoDataUrl;
-  if (media?.audioDataUrl && audio.src !== media.audioDataUrl) {
-    audio.src = media.audioDataUrl;
-    audio.load();
+  if (media?.photoDataUrl) document.querySelector("#about-creator-photo").src = media.photoDataUrl;
+  if (media?.audioDataUrl) {
+    aboutAudio.src = media.audioDataUrl;
+    aboutAudio.play().catch(() => {});
   }
 }
 
-async function loadAboutMedia() {
-  const background = await invoke("get_about_background");
-  if (background) {
-    document.querySelector(".about-scene").style.backgroundImage = `url("${background}")`;
-  }
-  await applyAboutMedia(await invoke("get_about_media"));
+function releaseAboutMedia() {
+  ++aboutRevision;
+  aboutAudio.pause();
+  aboutAudio.currentTime = 0;
+  aboutAudio.removeAttribute("src");
+  aboutAudio.load();
+  document.querySelector("#about-creator-photo").removeAttribute("src");
+  document.querySelector("#about-panel").style.removeProperty("--about-background");
 }
 
 const aboutAudio = document.querySelector("#about-audio");
@@ -1579,8 +1615,6 @@ document.querySelector("#about-volume").oninput = (event) => {
 };
 aboutAudio.onplay = () => { aboutPlayPause.textContent = t("aboutPause"); };
 aboutAudio.onpause = () => { aboutPlayPause.textContent = t("aboutPlay"); };
-
-loadAboutMedia().catch(error => reportUiError("main", "about-stop", error));
 
 async function refreshTorrentStoreControls() {
   try {
@@ -1628,6 +1662,10 @@ function showPage(page) {
   const openedAt = performance.now();
   // A selection made on another page must not survive into bulk actions here.
   if (page !== activePage) selectedIds.clear();
+  if (activePage === "about" && page !== "about") releaseAboutMedia();
+  if (page === "about" && activePage !== page) {
+    loadAboutMedia().catch(error => reportUiError("main", "about-media", error));
+  }
   activePage = page;
   document.body.dataset.page = page;
   const list = ["downloads", "recordings", "torrents"].includes(page);
@@ -1649,13 +1687,6 @@ function showPage(page) {
   document.querySelector("#torrent-store-controls").hidden = page !== "torrents";
   document.querySelector("#clear-torrent-store").hidden = page !== "torrents";
   if (page === "torrents") refreshTorrentStoreControls().catch(error => reportUiError("main", "clear-torrent-store", error));
-  if (page === "about" && aboutAudio.src) {
-    aboutAudio.currentTime = 0;
-    aboutAudio.play().catch(() => {});
-  } else {
-    aboutAudio.pause();
-    aboutAudio.currentTime = 0;
-  }
   document.querySelector(".metrics").hidden = !list;
   document.querySelector(".panel").hidden = !list;
   renderDownloads();
@@ -3022,8 +3053,36 @@ document.querySelector("#enqueue").onclick = async () => {
 };
 
 translate();
-refreshDownloads();
-setInterval(refreshDownloads, 250);
+// Native tray visibility and document visibility may change in either order.
+let nativeBackground = false;
+let background = Boolean(document.hidden);
+let queuePoll = null;
+let polling = false;
+window.admInBackground = () => background;
+async function pollVisibleQueue() {
+  if (background || polling) return;
+  polling = true;
+  try { await refreshDownloads(); }
+  finally { polling = false; }
+}
+function updateQueueVisibility() {
+  background = nativeBackground || document.hidden;
+  if (background) {
+    clearInterval(queuePoll);
+    queuePoll = null;
+    thumbnailDataCache.clear();
+    lastDownloadRenderSignature = "";
+  } else if (queuePoll === null) {
+    void pollVisibleQueue();
+    queuePoll = setInterval(pollVisibleQueue, 250);
+  }
+}
+window.setAdmBackground = (hidden) => {
+  nativeBackground = hidden;
+  updateQueueVisibility();
+};
+document.addEventListener("visibilitychange", updateQueueVisibility);
+updateQueueVisibility();
 setInterval(refreshPreviewButtons, 1500);
 setInterval(async () => {
   if (localStorage.getItem("apocalipse.schedule.enabled") !== "true") return;
@@ -3033,7 +3092,13 @@ setInterval(async () => {
   const start = minutes(localStorage.getItem("apocalipse.schedule.start") || "00:00");
   const end = minutes(localStorage.getItem("apocalipse.schedule.end") || "23:59");
   const allowed = start <= end ? current >= start && current <= end : current >= start || current <= end;
-  for (const task of downloads) {
+  // The scheduler still needs fresh states while UI polling is stopped.
+  let scheduledTasks = downloads;
+  if (background) {
+    try { scheduledTasks = await invoke("list_downloads"); }
+    catch (error) { reportUiError("main", "scheduler", error); return; }
+  }
+  for (const task of scheduledTasks) {
     const key = stateKey(task.state);
     if (!allowed && key === "downloading" && !schedulerPaused.has(task.id)) {
       schedulerPaused.add(task.id);
@@ -3234,7 +3299,7 @@ async function refreshBridgeStatus() {
   }
 }
 refreshBridgeStatus();
-setInterval(refreshBridgeStatus, 3000);
+setInterval(() => { if (!background) refreshBridgeStatus(); }, 3000);
 
 document.querySelector("#dictionary-download").onclick = async event => {
   const button = event.currentTarget, status = document.querySelector("#dictionary-status");

@@ -42,3 +42,7 @@ tempfile = "3"
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 igd-next = { version = "0.18", default-features = false, features = ["aio_tokio"] }
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.38.2"
+windows-core = "0.61.2"
